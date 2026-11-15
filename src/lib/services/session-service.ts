@@ -12,17 +12,40 @@ export const sessionService = {
    * @returns A promise resolving to an array of Session objects.
    */
   async fetchSessions(userId: string): Promise<Session[]> {
-    const { data, error } = await supabase
-      .from('sessions')
-      .select('*')
-      .eq('user_id', userId)
-      .order('date', { ascending: false })
-      .order('created_at', { ascending: false });
+    const PAGE_SIZE = 1000;
+    const allRows: {
+      id: string;
+      date: string;
+      platforms: Session['platforms'];
+      duration: number;
+      event_count: number;
+      cashes_count: number;
+      total_buy_ins: number | string;
+      total_cashes: number | string;
+      notes: string | null;
+      created_at: string;
+      updated_at: string;
+    }[] = [];
+    let from = 0;
 
-    if (error) throw error;
-    if (!data) return [];
+    while (true) {
+      const { data, error } = await supabase
+        .from('sessions')
+        .select('*')
+        .eq('user_id', userId)
+        .order('date', { ascending: false })
+        .order('created_at', { ascending: false })
+        .range(from, from + PAGE_SIZE - 1);
 
-    return data.map(d => ({
+      if (error) throw error;
+      if (!data || data.length === 0) break;
+
+      allRows.push(...data);
+      if (data.length < PAGE_SIZE) break;
+      from += PAGE_SIZE;
+    }
+
+    return allRows.map(d => ({
       id: d.id,
       date: d.date,
       platforms: d.platforms,

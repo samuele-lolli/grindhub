@@ -116,7 +116,7 @@ export interface BankrollTransaction {
   /** The bankroll account this transaction belongs to. */
   accountId: string;
   /** Transaction type. */
-  type: 'deposit' | 'withdrawal' | 'session_result' | 'transfer';
+  type: 'deposit' | 'withdrawal' | 'session_result' | 'transfer' | 'adjustment';
   /** Transaction amount (negative for withdrawals or outgoing transfers). */
   amount: number;
   /** ISO 8601 date of the transaction. */

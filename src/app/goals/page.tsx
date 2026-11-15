@@ -36,72 +36,14 @@ import { formatDate, formatCurrency, dateInputToIso, isoToDateInput } from '@/li
 import type { Goal, GoalType } from '@/types';
 import styles from './page.module.css';
 
-const GOAL_TEMPLATES = [
-  {
-    id: 't1',
-    title: 'Grinder: 100 MTT',
-    description: 'Play 100 multi-table tournaments this month',
-    type: 'volume' as GoalType,
-    targetValue: 100,
-    icon: <Target size={20} />,
-  },
-  {
-    id: 't2',
-    title: 'Volume Beast: 500 MTT',
-    description: 'High-volume monthly tournament target',
-    type: 'volume' as GoalType,
-    targetValue: 500,
-    icon: <Flame size={20} />,
-  },
-  {
-    id: 't3',
-    title: 'Milestone: +500 Profit',
-    description: 'Reach +500 net tournament profit in period',
-    type: 'profit' as GoalType,
-    targetValue: 500,
-    icon: <TrendingUp size={20} />,
-  },
-  {
-    id: 't4',
-    title: 'Crusher: +2,000 Profit',
-    description: 'Hit the +2,000 net profit milestone',
-    type: 'profit' as GoalType,
-    targetValue: 2000,
-    icon: <Gem size={20} />,
-  },
-  {
-    id: 't8',
-    title: 'Roll Builder: 5,000 Bankroll',
-    description: 'Grow your playable poker bankroll to 5,000',
-    type: 'bankroll' as GoalType,
-    targetValue: 5000,
-    icon: <Wallet size={20} />,
-  },
-  {
-    id: 't5',
-    title: 'Solid ROI: 20%',
-    description: 'Maintain ≥20% ROI over at least 10 MTTs',
-    type: 'roi' as GoalType,
-    targetValue: 20,
-    icon: <Star size={20} />,
-  },
-  {
-    id: 't6',
-    title: 'Elite ROI: 35%',
-    description: 'Sustain ≥35% ROI over at least 10 MTTs',
-    type: 'roi' as GoalType,
-    targetValue: 35,
-    icon: <Crown size={20} />,
-  },
-  {
-    id: 't7',
-    title: 'Table Time: 50h',
-    description: 'Put in 50 hours of focused table grind',
-    type: 'time' as GoalType,
-    targetValue: 50,
-    icon: <Clock size={20} />,
-  },
-];
+interface GoalTemplateItem {
+  id: string;
+  title: string;
+  description: string;
+  type: GoalType;
+  targetValue: number;
+  icon: React.ReactNode;
+}
 
 export default function GoalsPage() {
   const { t, locale, formatMessage } = useI18n();
@@ -160,23 +102,107 @@ export default function GoalsPage() {
     evaluateActiveGoals(sessions).catch(console.error);
   }, [sessions.length, playableBankroll]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const goalTemplates: GoalTemplateItem[] = useMemo(
+    () => [
+      {
+        id: 't1',
+        title: t.goals.templates.vol_100.title,
+        description: t.goals.templates.vol_100.description,
+        type: 'volume',
+        targetValue: 100,
+        icon: <Target size={20} />,
+      },
+      {
+        id: 't2',
+        title: t.goals.templates.vol_500.title,
+        description: t.goals.templates.vol_500.description,
+        type: 'volume',
+        targetValue: 500,
+        icon: <Flame size={20} />,
+      },
+      {
+        id: 't3',
+        title: t.goals.templates.prof_500.title,
+        description: t.goals.templates.prof_500.description,
+        type: 'profit',
+        targetValue: 500,
+        icon: <TrendingUp size={20} />,
+      },
+      {
+        id: 't4',
+        title: t.goals.templates.prof_2000.title,
+        description: t.goals.templates.prof_2000.description,
+        type: 'profit',
+        targetValue: 2000,
+        icon: <Gem size={20} />,
+      },
+      {
+        id: 't8',
+        title: t.goals.templates.br_5000.title,
+        description: t.goals.templates.br_5000.description,
+        type: 'bankroll',
+        targetValue: 5000,
+        icon: <Wallet size={20} />,
+      },
+      {
+        id: 't5',
+        title: t.goals.templates.roi_20.title,
+        description: t.goals.templates.roi_20.description,
+        type: 'roi',
+        targetValue: 20,
+        icon: <Star size={20} />,
+      },
+      {
+        id: 't6',
+        title: t.goals.templates.roi_35.title,
+        description: t.goals.templates.roi_35.description,
+        type: 'roi',
+        targetValue: 35,
+        icon: <Crown size={20} />,
+      },
+      {
+        id: 't7',
+        title: t.goals.templates.time_50.title,
+        description: t.goals.templates.time_50.description,
+        type: 'time',
+        targetValue: 50,
+        icon: <Clock size={20} />,
+      },
+    ],
+    [t.goals.templates]
+  );
+
   const unlockedAchievements = useMemo(() => {
     return achievements
       .filter((a) => a.unlockedAt)
       .map((a) => {
         const def = ACHIEVEMENT_DEFINITIONS.find((d) => d.id === a.id);
-        return def ? { ...def, unlockedAt: a.unlockedAt, title: def.name } : null;
+        if (!def) return null;
+        const loc = t.goals.achievementList[def.id as keyof typeof t.goals.achievementList];
+        return {
+          ...def,
+          unlockedAt: a.unlockedAt,
+          title: loc?.name || def.name,
+          description: loc?.description || def.description,
+        };
       })
       .filter(Boolean) as ((typeof ACHIEVEMENT_DEFINITIONS)[0] & {
       unlockedAt: string;
       title: string;
     })[];
-  }, [achievements]);
+  }, [achievements, t]);
 
   const lockedAchievements = useMemo(() => {
     const unlockedIds = new Set(achievements.filter((a) => a.unlockedAt).map((a) => a.id));
-    return ACHIEVEMENT_DEFINITIONS.filter((d) => !unlockedIds.has(d.id));
-  }, [achievements]);
+    return ACHIEVEMENT_DEFINITIONS.filter((d) => !unlockedIds.has(d.id)).map((d) => {
+      const loc = t.goals.achievementList[d.id as keyof typeof t.goals.achievementList];
+      return {
+        ...d,
+        name: loc?.name || d.name,
+        description: loc?.description || d.description,
+      };
+    });
+  }, [achievements, t]);
 
   useEffect(() => {
     const handleEsc = (e: KeyboardEvent) => {
@@ -209,7 +235,7 @@ export default function GoalsPage() {
 
   const handleSaveGoal = useCallback(async (
     e?: React.FormEvent,
-    template?: (typeof GOAL_TEMPLATES)[0]
+    template?: GoalTemplateItem
   ) => {
     if (e) e.preventDefault();
     if (isSubmitting) return;
@@ -728,7 +754,7 @@ export default function GoalsPage() {
                       <Zap size={16} /> {t.goals.templatesTitle}
                     </span>
                     <div className={styles.templatesGrid}>
-                      {GOAL_TEMPLATES.map((template) => (
+                      {goalTemplates.map((template) => (
                         <div
                           key={template.id}
                           className={styles.templateCard}
@@ -755,7 +781,7 @@ export default function GoalsPage() {
                     value={form.title}
                     onChange={(e) => setForm({ ...form, title: e.target.value })}
                     required
-                    placeholder="Play 200 MTTs this month"
+                    placeholder={t.goals.titlePlaceholder}
                   />
                 </div>
                 <div className={styles.formGroup}>

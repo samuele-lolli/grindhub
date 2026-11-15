@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect, useState, useCallback } from 'react';
-import { usePathname } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
 import { I18nProvider, useI18n } from '@/i18n';
 import { ToastProvider } from '@/components/ui/Toast';
 import { AppLayout } from '@/components/layout/AppLayout';
@@ -34,8 +34,8 @@ export function Providers({ children }: { children: React.ReactNode }) {
   );
 }
 
-/** Routes that must be accessible without authentication (GDPR, legal, login) */
-const PUBLIC_ROUTES = ['/privacy', '/terms', '/login'];
+/** Routes that must be accessible without authentication (GDPR, legal) */
+const LEGAL_ROUTES = ['/privacy', '/terms'];
 
 /**
  * Seamlessly migrates any legacy `@supabase/supabase-js` localStorage session
@@ -73,6 +73,7 @@ async function resolveInitialSession() {
 
 function RootContent({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
+  const router = useRouter();
   const { locale, setLocale } = useI18n();
   const [session, setSession] = useState<import('@supabase/supabase-js').Session | null>(null);
   const [loadingAuth, setLoadingAuth] = useState(true);
@@ -173,6 +174,9 @@ function RootContent({ children }: { children: React.ReactNode }) {
             retries--;
           }
         }
+        if (!profile) {
+          throw new Error('Profile initialization failed. Please retry.');
+        }
 
         const [
           initialSessions,
@@ -257,7 +261,6 @@ function RootContent({ children }: { children: React.ReactNode }) {
         setGoals(goals);
         setPlayers(playersData);
 
-        useSocialStore.getState().loadTrending().catch(() => {});
         setLoadedUserId(userId);
       } catch (err) {
         console.error('Failed to load initial data', err);
@@ -296,9 +299,20 @@ function RootContent({ children }: { children: React.ReactNode }) {
     setPlayers,
   ]);
 
-  const isPublicRoute = PUBLIC_ROUTES.some((route) => pathname.startsWith(route));
+  const isLegalRoute = LEGAL_ROUTES.some((route) => pathname.startsWith(route));
+  const isLoginRoute = pathname.startsWith('/login');
 
-  if (isPublicRoute && !session) {
+  useEffect(() => {
+    if (!loadingAuth && session && isLoginRoute) {
+      router.replace('/');
+    }
+  }, [loadingAuth, session, isLoginRoute, router]);
+
+  if (isLegalRoute) {
+    return <>{children}</>;
+  }
+
+  if (isLoginRoute && !session) {
     return <>{children}</>;
   }
 
@@ -380,7 +394,7 @@ function RootContent({ children }: { children: React.ReactNode }) {
     );
   }
 
-  if (loadingAuth || (session && loadedUserId !== session.user.id)) {
+  if (loadingAuth || (session && (loadedUserId !== session.user.id || isLoginRoute))) {
     return (
       <div
         style={{

@@ -56,6 +56,7 @@ export function PublicProfileModal({ selectedProfile, onClose }: PublicProfileMo
   if (!selectedProfile) return null;
 
   const { profile, stats } = selectedProfile;
+  const effectiveStats = profile.demoStatus === 'active' ? null : stats;
 
   return (
     <div className={styles.profileModalOverlay} onClick={onClose} role="dialog" aria-modal="true">
@@ -138,7 +139,7 @@ export function PublicProfileModal({ selectedProfile, onClose }: PublicProfileMo
               <Layers size={14} /> {t.profile.stakesLabel}
             </span>
             <span className={styles.profileDetailValue}>
-              {profile.preferredStakes || 'Any'}
+              {profile.preferredStakes || t.profile.anyStakes}
             </span>
           </div>
 
@@ -163,72 +164,72 @@ export function PublicProfileModal({ selectedProfile, onClose }: PublicProfileMo
         </h4>
 
         <div className={styles.publicStatsGrid}>
-          {stats?.totalTournaments != null && (
+          {effectiveStats?.totalTournaments != null && (
             <div className={styles.publicStatCard}>
-              <span className={styles.embedMetricLabel}>Volume</span>
-              <span className={styles.embedMetricValue}>{stats.totalTournaments} MTTs</span>
+              <span className={styles.embedMetricLabel}>{t.analytics.volume}</span>
+              <span className={styles.embedMetricValue}>{effectiveStats.totalTournaments} {t.profile.mttsUnit}</span>
             </div>
           )}
-          {stats?.totalProfit != null && (
+          {effectiveStats?.totalProfit != null && (
             <div className={styles.publicStatCard}>
               <span className={styles.embedMetricLabel}>{t.analytics.totalProfit}</span>
-              <span className={`${styles.embedMetricValue} ${stats.totalProfit >= 0 ? styles.profitPos : styles.profitNeg}`}>
-                {formatCurrency(stats.totalProfit, currency, true)}
+              <span className={`${styles.embedMetricValue} ${effectiveStats.totalProfit >= 0 ? styles.profitPos : styles.profitNeg}`}>
+                {formatCurrency(effectiveStats.totalProfit, currency, true)}
               </span>
             </div>
           )}
-          {stats?.roi != null && (
+          {effectiveStats?.roi != null && (
             <div className={styles.publicStatCard}>
               <span className={styles.embedMetricLabel}>{t.analytics.roi}</span>
-              <span className={styles.embedMetricValue}>{stats.roi.toFixed(1)}%</span>
+              <span className={styles.embedMetricValue}>{effectiveStats.roi.toFixed(1)}%</span>
             </div>
           )}
-          {stats?.itm != null && (
+          {effectiveStats?.itm != null && (
             <div className={styles.publicStatCard}>
               <span className={styles.embedMetricLabel}>{t.analytics.itm}</span>
-              <span className={styles.embedMetricValue}>{stats.itm.toFixed(1)}%</span>
+              <span className={styles.embedMetricValue}>{effectiveStats.itm.toFixed(1)}%</span>
             </div>
           )}
-          {stats?.avgBuyIn != null && (
+          {effectiveStats?.avgBuyIn != null && (
             <div className={styles.publicStatCard}>
               <span className={styles.embedMetricLabel}>{t.analytics.avgBuyIn}</span>
-              <span className={styles.embedMetricValue}>{formatCurrency(stats.avgBuyIn, currency)}</span>
+              <span className={styles.embedMetricValue}>{formatCurrency(effectiveStats.avgBuyIn, currency)}</span>
             </div>
           )}
-          {stats?.hourlyRate != null && (
+          {effectiveStats?.hourlyRate != null && (
             <div className={styles.publicStatCard}>
               <span className={styles.embedMetricLabel}>{t.analytics.hourlyRate}</span>
-              <span className={`${styles.embedMetricValue} ${stats.hourlyRate >= 0 ? styles.profitPos : styles.profitNeg}`}>
-                {formatCurrency(stats.hourlyRate, currency, true)}/h
+              <span className={`${styles.embedMetricValue} ${effectiveStats.hourlyRate >= 0 ? styles.profitPos : styles.profitNeg}`}>
+                {formatCurrency(effectiveStats.hourlyRate, currency, true)}/h
               </span>
             </div>
           )}
-          {stats?.biggestWin != null && (
+          {effectiveStats?.biggestWin != null && (
             <div className={styles.publicStatCard}>
               <span className={styles.embedMetricLabel}>{t.analytics.biggestWin}</span>
               <span className={`${styles.embedMetricValue} ${styles.profitPos}`}>
-                {formatCurrency(stats.biggestWin, currency, true)}
+                {formatCurrency(effectiveStats.biggestWin, currency, true)}
               </span>
             </div>
           )}
-          {stats?.currentStreak != null && (
+          {effectiveStats?.currentStreak != null && (
             <div className={styles.publicStatCard}>
               <span className={styles.embedMetricLabel}>{t.analytics.currentStreak}</span>
-              <span className={`${styles.embedMetricValue} ${stats.currentStreak >= 0 ? styles.profitPos : styles.profitNeg}`} style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+              <span className={`${styles.embedMetricValue} ${effectiveStats.currentStreak >= 0 ? styles.profitPos : styles.profitNeg}`} style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
                 <Flame size={14} />
-                {stats.currentStreak > 0 ? `+${stats.currentStreak}` : stats.currentStreak}
+                {effectiveStats.currentStreak > 0 ? `+${effectiveStats.currentStreak}` : effectiveStats.currentStreak}
               </span>
             </div>
           )}
         </div>
 
-        {(!stats || Object.values(stats).every(v => v === null || v === undefined)) && (
+        {(!effectiveStats || Object.values(effectiveStats).every(v => v === null || v === undefined)) && (
           <div style={{ textAlign: 'center', color: 'var(--text-muted)', fontSize: '13px', padding: '20px 0' }}>
             {t.profile.allStatsPrivate}
           </div>
         )}
 
-        {profile.achievements && profile.achievements.length > 0 && (
+        {profile.demoStatus !== 'active' && profile.achievements && profile.achievements.length > 0 && (
           <>
             <h4 style={{ margin: '20px 0 12px', fontSize: '14px', color: 'var(--text-secondary)', display: 'flex', alignItems: 'center', gap: '6px' }}>
               <Trophy size={14} style={{ color: 'var(--accent-gold)' }} /> {t.profile.trophyCabinet} ({profile.achievements.length})
@@ -236,10 +237,13 @@ export function PublicProfileModal({ selectedProfile, onClose }: PublicProfileMo
             <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
               {profile.achievements.map((achId) => {
                 const def = ACHIEVEMENT_DEFINITIONS.find(d => d.id === achId);
+                const achLoc = t.goals.achievementList[achId as keyof typeof t.goals.achievementList];
+                const achName = achLoc?.name || def?.name || achId.replace(/_/g, ' ');
+                const achDesc = achLoc?.description || def?.description || '';
                 return (
                   <div
                     key={achId}
-                    title={def ? `${def.name}: ${def.description}` : achId.replace(/_/g, ' ')}
+                    title={achDesc ? `${achName}: ${achDesc}` : achName}
                     style={{
                       background: 'var(--accent-gold-bg)',
                       border: '1px solid rgba(255, 184, 0, 0.3)',
@@ -254,7 +258,7 @@ export function PublicProfileModal({ selectedProfile, onClose }: PublicProfileMo
                     }}
                   >
                     <span>🏅</span>
-                    <span>{def ? def.name : achId.replace(/_/g, ' ')}</span>
+                    <span>{achName}</span>
                   </div>
                 );
               })}

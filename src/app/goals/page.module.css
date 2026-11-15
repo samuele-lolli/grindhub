@@ -705,7 +705,7 @@
     padding: var(--space-4);
     max-height: 95vh;
   }
-  .formGrid {
+  .formRow {
     grid-template-columns: 1fr;
   }
   .templatesGrid {

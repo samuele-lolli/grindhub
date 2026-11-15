@@ -256,21 +256,6 @@
   white-space: nowrap;
 }
 
-.gameTypeBadge[data-type="cash"] {
-  background: var(--accent-green-bg);
-  color: var(--accent-green);
-}
-
-.gameTypeBadge[data-type="sng"] {
-  background: var(--accent-purple-bg);
-  color: var(--accent-purple);
-}
-
-.gameTypeBadge[data-type="spin"] {
-  background: var(--accent-gold-bg);
-  color: var(--accent-gold);
-}
-
 .cardInfo {
   display: flex;
   flex-direction: column;
@@ -587,40 +572,6 @@
   padding: var(--space-5) var(--space-6) 0;
 }
 
-.gameTabs {
-  display: flex;
-  gap: var(--space-2);
-  margin-bottom: var(--space-5);
-  padding: var(--space-1);
-  background: var(--bg-tertiary);
-  border-radius: var(--radius-md);
-}
-
-.gameTab {
-  flex: 1;
-  padding: var(--space-2) var(--space-3);
-  border-radius: calc(var(--radius-md) - 2px);
-  font-size: var(--text-sm);
-  font-weight: var(--font-medium);
-  color: var(--text-muted);
-  background: transparent;
-  border: none;
-  cursor: pointer;
-  transition: all var(--transition-fast);
-  text-align: center;
-}
-
-.gameTab:hover {
-  color: var(--text-secondary);
-}
-
-.activeTab {
-  background: var(--accent-blue-bg);
-  color: var(--accent-blue);
-  font-weight: var(--font-semibold);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
-}
-
 .formGrid {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -840,11 +791,6 @@
 
   .formGrid {
     grid-template-columns: 1fr;
-  }
-
-  .summaryBar {
-    grid-template-columns: repeat(2, 1fr);
-    gap: var(--space-3);
   }
 
   .sessionCard {

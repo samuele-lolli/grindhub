@@ -8,7 +8,6 @@ interface SocialState {
   following: string[];
   followersCount: number;
   hasMore: boolean;
-  trendingDiscussions: { postId: string; authorName: string; content: string; score: number }[];
   leaderboard: CommunityLeaderboardEntry[];
 }
 
@@ -27,7 +26,6 @@ interface SocialActions {
   setFollowing: (userIds: string[]) => void;
   setFollowersCount: (count: number) => void;
   setLeaderboard: (entries: CommunityLeaderboardEntry[]) => void;
-  loadTrending: () => Promise<void>;
   loadLeaderboard: () => Promise<void>;
   loadMore: () => Promise<void>;
 }
@@ -39,7 +37,6 @@ export const useSocialStore = create<SocialStore>()((set, get) => ({
   following: [],
   followersCount: 0,
   hasMore: true,
-  trendingDiscussions: [],
   leaderboard: [],
 
   addPost: async (post) => {
@@ -177,11 +174,6 @@ export const useSocialStore = create<SocialStore>()((set, get) => ({
   setFollowing: (userIds) => set({ following: userIds }),
   setFollowersCount: (count) => set({ followersCount: count }),
   setLeaderboard: (entries) => set({ leaderboard: entries }),
-
-  loadTrending: async () => {
-    const trends = await socialService.fetchTrendingDiscussions();
-    set({ trendingDiscussions: trends });
-  },
 
   loadLeaderboard: async () => {
     const entries = await socialService.fetchCommunityLeaderboard();

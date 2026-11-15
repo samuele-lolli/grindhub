@@ -19,20 +19,27 @@ import styles from './page.module.css';
 // ── Constants ──
 const MAX_POST_LENGTH = 500;
 
-const POST_TYPE_BADGES: Record<string, { emoji: string; label: string }> = {
-  session_result: { emoji: '🏆', label: 'Session Result' },
-  milestone: { emoji: '🚀', label: 'Milestone' },
-  goal_completed: { emoji: '🎯', label: 'Goal Completed' },
-  text: { emoji: '💬', label: 'Discussion' },
+const POST_TYPE_EMOJI: Record<string, string> = {
+  session_result: '🏆',
+  milestone: '🚀',
+  goal_completed: '🎯',
+  text: '💬',
 };
 
 function PostTypeBadge({ type }: { type: PostType }) {
-  const badge = POST_TYPE_BADGES[type];
-  if (!badge || type === 'text') return null;
+  const { t } = useI18n();
+  const emoji = POST_TYPE_EMOJI[type];
+  if (!emoji || type === 'text') return null;
+  const labelMap: Record<string, string> = {
+    session_result: t.social.sessionResult,
+    milestone: t.social.milestone,
+    goal_completed: t.social.goalCompleted,
+    text: t.social.discussion,
+  };
   return (
     <span className={styles.typeBadge}>
-      <span className={styles.typeBadgeEmoji}>{badge.emoji}</span>
-      {badge.label}
+      <span className={styles.typeBadgeEmoji}>{emoji}</span>
+      {labelMap[type] || type}
     </span>
   );
 }
@@ -43,7 +50,7 @@ function PostTypeBadge({ type }: { type: PostType }) {
  * and uses real database community leaderboard stats.
  */
 export default function SocialPage() {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const { toast } = useToast();
   const posts = useSocialStore(s => s.feed);
   const following = useSocialStore(s => s.following);
@@ -82,8 +89,10 @@ export default function SocialPage() {
 
   // Load verified community leaderboard on mount
   useEffect(() => {
-    loadLeaderboard().catch(err => console.error('Failed to load leaderboard:', err));
-  }, [loadLeaderboard]);
+    if (leaderboard.length === 0) {
+      loadLeaderboard().catch(err => console.error('Failed to load leaderboard:', err));
+    }
+  }, [leaderboard.length, loadLeaderboard]);
 
   // Robust Author Resolution (Fixes D4.1 — Never fall back to active profile for other users)
   const getPostAuthor = useCallback((post: SocialPost): SocialAuthorSummary => {
@@ -214,7 +223,7 @@ export default function SocialPage() {
       setNewPost('');
       setAttachedSession(null);
       setComposerFocused(false);
-      toast.success('Post published!');
+      toast.success(t.social.postPublishedToast);
     } catch (err) {
       console.error('Failed to submit post:', err);
       toast.error(t.social.postErrorToast || 'Failed to publish post. Please try again.');
@@ -346,7 +355,7 @@ export default function SocialPage() {
                   disabled={(!newPost.trim() && !attachedSession) || charOverLimit || isSubmittingPost}
                 >
                   <Send size={14} />
-                  {isSubmittingPost ? 'Posting...' : t.social.post}
+                  {isSubmittingPost ? t.social.posting : t.social.post}
                 </button>
               </div>
             </div>
@@ -414,10 +423,10 @@ export default function SocialPage() {
                           <span className={styles.authorUsername}>@{author.username}</span>
                           <PostTypeBadge type={post.type} />
                         </div>
-                        <span className={styles.postTime}>{formatRelativeTime(post.createdAt)}</span>
+                        <span className={styles.postTime}>{formatRelativeTime(post.createdAt, locale)}</span>
                       </div>
                       {isAuthor && (
-                        <button className={styles.actionBtn} onClick={() => deletePost(post.id)} title="Delete post" style={{ marginLeft: 'auto' }}>
+                        <button className={styles.actionBtn} onClick={() => deletePost(post.id)} title={t.common.delete} style={{ marginLeft: 'auto' }}>
                           <Trash2 size={14} />
                         </button>
                       )}
@@ -437,7 +446,7 @@ export default function SocialPage() {
                             {t.social.sessionResultsTitle}
                           </span>
                           <span className={styles.sessionPickerMeta}>
-                            {formatDate(post.sessionData.date || new Date().toISOString())}
+                            {formatDate(post.sessionData.date || new Date().toISOString(), locale)}
                             {post.sessionData.duration ? ` · ${formatDuration(post.sessionData.duration)}` : ''}
                           </span>
                         </div>
@@ -475,13 +484,13 @@ export default function SocialPage() {
                         <div className={styles.sessionEmbedHeader}>
                           <span className={styles.sessionEmbedTitle}>
                             <Target size={16} className="text-gold" />
-                            {POST_TYPE_BADGES.goal_completed.label}
+                            {t.social.goalCompleted}
                           </span>
                         </div>
                         <div className={styles.sessionEmbedMetrics}>
                           <div className={styles.embedMetric} style={{ width: '100%' }}>
                             <span className={styles.embedMetricValue} style={{ fontSize: '16px', color: 'var(--text-primary)' }}>{String(post.data.goalTitle || '')}</span>
-                            <span className={styles.embedMetricLabel} style={{ marginTop: '4px' }}>Target: {String(post.data.target || '')}</span>
+                            <span className={styles.embedMetricLabel} style={{ marginTop: '4px' }}>{t.social.targetLabel} {String(post.data.target || '')}</span>
                           </div>
                         </div>
                       </div>
@@ -511,7 +520,7 @@ export default function SocialPage() {
                         className={styles.actionBtn}
                         style={{ marginLeft: 'auto' }}
                         onClick={() => handleSharePost(post)}
-                        title="Copy post summary"
+                        title={t.social.copyPostSummaryTitle}
                       >
                         <Share2 size={16} className={styles.actionIcon} />
                       </button>
@@ -531,14 +540,14 @@ export default function SocialPage() {
                                   <div className={styles.commentBubble}>
                                     <span className={styles.commentAuthorName}>{cAuthor.displayName}</span>
                                     <span className={styles.commentText}>{c.content}</span>
-                                    <span className={styles.commentTime}>{formatRelativeTime(c.createdAt)}</span>
+                                    <span className={styles.commentTime}>{formatRelativeTime(c.createdAt, locale)}</span>
                                   </div>
                                   {(isCommentAuthor || isAuthor) && (
                                     <button
                                       className={styles.deleteCommentBtn}
                                       onClick={() => deleteComment(post.id, c.id)}
                                       style={{ background: 'none', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', padding: '2px', marginLeft: 'auto' }}
-                                      title="Delete comment"
+                                      title={t.social.deleteCommentTitle}
                                     >
                                       <Trash2 size={12} />
                                     </button>
@@ -596,7 +605,7 @@ export default function SocialPage() {
             </h3>
             <div className={styles.trendingList}>
               {leaderboard.length === 0 ? (
-                <div className={styles.sidebarEmpty}>No active rankings yet</div>
+                <div className={styles.sidebarEmpty}>{t.social.noRankingsYet}</div>
               ) : (
                 leaderboard.slice(0, 5).map((entry, i) => (
                   <div
@@ -688,8 +697,8 @@ export default function SocialPage() {
                   return (
                     <div key={s.id} className={styles.sessionPickerItem} onClick={() => { setAttachedSession(s); setShowSessionPicker(false); }}>
                       <div className={styles.sessionPickerLeft}>
-                        <span className={styles.sessionPickerDate}>{formatDate(s.date)}</span>
-                        <span className={styles.sessionPickerMeta}>{s.eventCount} MTTs · {s.platforms.map(p => platformLabels[p as keyof typeof platformLabels] || p).join(', ')}</span>
+                        <span className={styles.sessionPickerDate}>{formatDate(s.date, locale)}</span>
+                        <span className={styles.sessionPickerMeta}>{s.eventCount} {t.profile.mttsUnit} · {s.platforms.map(p => platformLabels[p as keyof typeof platformLabels] || p).join(', ')}</span>
                       </div>
                       <span className={`${styles.sessionPickerRight} ${prof >= 0 ? styles.profitPos : styles.profitNeg}`}>
                         {formatCurrency(prof, currency, true)}

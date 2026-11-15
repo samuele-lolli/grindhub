@@ -3,11 +3,11 @@
 import React, { useEffect } from 'react';
 
 interface GlobalErrorProps {
-  error: unknown;
-  retry: () => void;
+  error: Error & { digest?: string };
+  reset: () => void;
 }
 
-export default function GlobalError({ error, retry }: GlobalErrorProps) {
+export default function GlobalError({ error, reset }: GlobalErrorProps) {
   useEffect(() => {
     console.error('GrindHub Root Global Error Boundary caught:', error);
   }, [error]);
@@ -86,7 +86,7 @@ export default function GlobalError({ error, retry }: GlobalErrorProps) {
 
           <button
             type="button"
-            onClick={() => retry()}
+            onClick={() => reset()}
             style={{
               display: 'inline-flex',
               alignItems: 'center',

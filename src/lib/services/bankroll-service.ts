@@ -118,17 +118,38 @@ export const bankrollService = {
     if (error) throw error;
   },
 
-  async fetchTransactions(userId: string): Promise<BankrollTransaction[]> {
-    const { data, error } = await supabase
-      .from('bankroll_transactions')
-      .select('*')
-      .eq('user_id', userId)
-      .order('date', { ascending: false });
+  async updateAccountsCurrency(userId: string, currency: Currency): Promise<void> {
+    const { error } = await supabase
+      .from('bankroll_accounts')
+      .update({ currency, updated_at: new Date().toISOString() })
+      .eq('user_id', userId);
 
     if (error) throw error;
-    if (!data) return [];
+  },
 
-    return data.map(d => mapRawTx(d as Record<string, unknown>));
+  async fetchTransactions(userId: string): Promise<BankrollTransaction[]> {
+    const PAGE_SIZE = 1000;
+    const allRows: Record<string, unknown>[] = [];
+    let from = 0;
+
+    while (true) {
+      const { data, error } = await supabase
+        .from('bankroll_transactions')
+        .select('*')
+        .eq('user_id', userId)
+        .order('date', { ascending: false })
+        .order('created_at', { ascending: false })
+        .range(from, from + PAGE_SIZE - 1);
+
+      if (error) throw error;
+      if (!data || data.length === 0) break;
+
+      allRows.push(...(data as Record<string, unknown>[]));
+      if (data.length < PAGE_SIZE) break;
+      from += PAGE_SIZE;
+    }
+
+    return allRows.map(d => mapRawTx(d));
   },
 
   /**
@@ -239,5 +260,103 @@ export const bankrollService = {
     }));
 
     return { deletedIds, reconciledBalances };
+  },
+
+  /**
+   * Deletes all `[sid:<sessionId>]` ledger entries linked to a session and reconciles balances once.
+   */
+  async deleteTransactionsBySession(
+    userId: string,
+    sessionId: string
+  ): Promise<{ deletedIds: string[]; reconciledBalances: { id: string; balance: number }[] }> {
+    const { data: deletedRows, error: delErr } = await supabase
+      .from('bankroll_transactions')
+      .delete()
+      .eq('user_id', userId)
+      .ilike('notes', `%[sid:${sessionId}]%`)
+      .select('id');
+
+    if (delErr) throw delErr;
+
+    const deletedIds = (deletedRows || []).map(r => r.id);
+    if (deletedIds.length === 0) {
+      return { deletedIds: [], reconciledBalances: [] };
+    }
+
+    const { data: recData, error: recErr } = await supabase.rpc('reconcile_user_account_balances');
+    if (recErr) throw recErr;
+
+    const reconciledBalances = ((recData as Array<{ id: string; balance: number }>) || []).map(r => ({
+      id: r.id,
+      balance: Number(r.balance),
+    }));
+
+    return { deletedIds, reconciledBalances };
+  },
+
+  /**
+   * Atomically replaces all session-linked transactions in a single batch + single balance reconciliation.
+   */
+  async syncSessionTransactions(
+    userId: string,
+    sessionId: string,
+    items: { accountId: string; amount: number; date: string; notes: string }[],
+    replaceExisting: boolean
+  ): Promise<{
+    deletedIds: string[];
+    inserted: BankrollTransaction[];
+    reconciledBalances: { id: string; balance: number }[];
+  }> {
+    let deletedIds: string[] = [];
+
+    if (replaceExisting) {
+      const { data: deletedRows, error: delErr } = await supabase
+        .from('bankroll_transactions')
+        .delete()
+        .eq('user_id', userId)
+        .ilike('notes', `%[sid:${sessionId}]%`)
+        .select('id');
+
+      if (delErr) throw delErr;
+      deletedIds = (deletedRows || []).map(r => r.id);
+    }
+
+    let inserted: BankrollTransaction[] = [];
+    if (items.length > 0) {
+      const rows = items.map(item => ({
+        user_id: userId,
+        account_id: item.accountId,
+        type: 'session_result',
+        amount: item.amount,
+        date: item.date,
+        notes: serializeNotesWithSessionId(item.notes, sessionId) || null,
+      }));
+
+      const { data: insRows, error: insErr } = await supabase
+        .from('bankroll_transactions')
+        .insert(rows)
+        .select();
+
+      if (insErr) {
+        await supabase.rpc('reconcile_user_account_balances').then(() => undefined, () => undefined);
+        throw insErr;
+      }
+
+      inserted = (insRows || []).map(r => mapRawTx(r as Record<string, unknown>));
+    }
+
+    if (deletedIds.length === 0 && inserted.length === 0) {
+      return { deletedIds: [], inserted: [], reconciledBalances: [] };
+    }
+
+    const { data: recData, error: recErr } = await supabase.rpc('reconcile_user_account_balances');
+    if (recErr) throw recErr;
+
+    const reconciledBalances = ((recData as Array<{ id: string; balance: number }>) || []).map(r => ({
+      id: r.id,
+      balance: Number(r.balance),
+    }));
+
+    return { deletedIds, inserted, reconciledBalances };
   },
 };

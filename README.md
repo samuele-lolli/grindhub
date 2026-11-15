@@ -9,14 +9,14 @@ GrindHub is a modern, social-first platform for tournament poker players (MTT Gr
 - **Advanced Analytics**: Interactive charts showing Bankroll Over Time, ROI by Buy-in Level, Platform Breakdown, Results Distribution, and Monthly Win Rates.
 - **Social Feed**: See how other players are performing, follow top grinders, share milestones, and stay motivated.
 - **Dynamic Goals**: Set volume, profit, ROI, or playtime goals with automated progress tracking from logged sessions.
-- **Sync Balances Modal**: Rapidly update balances across all active rooms at the end of a grind session.
+- **Sync Balances Modal**: Quickly adjust and reconcile account balances across poker rooms, wallets, banks, crypto, and cash accounts.
 - **Public Profile & Privacy**: Customize your player profile with fine-grained privacy controls for every stat.
-- **Multi-language (i18n)**: Full Italian 🇮🇹 and English 🇬🇧 language support.
+- **Multi-language (i18n)**: Full English 🇬🇧 and Italian 🇮🇹 language support (English default).
 
 ## Tech Stack
 
 - **Framework**: [Next.js 16](https://nextjs.org/) (App Router) & React 19
-- **Backend / Database**: [Supabase](https://supabase.com/) (PostgreSQL with RLS & RPCs, Auth with Google/Apple OAuth)
+- **Backend / Database**: [Supabase](https://supabase.com/) (PostgreSQL with RLS & RPCs, Auth with Google OAuth)
 - **Language**: TypeScript (Strict Mode)
 - **State Management**: [Zustand](https://github.com/pmndrs/zustand)
 - **Styling**: Vanilla CSS Modules (CSS custom properties, glassmorphism design tokens)
@@ -28,7 +28,7 @@ GrindHub is a modern, social-first platform for tournament poker players (MTT Gr
 
 ### Prerequisites
 
-- Node.js 18.x or later
+- Node.js >= 20.9.0
 - npm, yarn, or pnpm
 - A Supabase project
 
@@ -36,7 +36,7 @@ GrindHub is a modern, social-first platform for tournament poker players (MTT Gr
 
 1. Clone the repository:
    ```bash
-   git clone https://github.com/yourusername/grindhub.git
+   git clone https://github.com/samuele-lolli/grindhub.git
    cd grindhub
    ```
 

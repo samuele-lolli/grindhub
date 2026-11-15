@@ -6,6 +6,8 @@ import { useSessionStore } from '@/stores/session-store';
 import { useBankrollStore } from '@/stores/bankroll-store';
 import { useGoalsStore } from '@/stores/goals-store';
 import { useProfileStore } from '@/stores/profile-store';
+import { useSettingsStore } from '@/stores/settings-store';
+import { useSocialStore } from '@/stores/social-store';
 import type { Platform } from '@/types';
 
 const DAY_MS = 86400000;
@@ -32,38 +34,46 @@ export const demoService = {
    * when a brand-new user signs in for the first time.
    */
   async seedDemoDataForNewUser(userId: string): Promise<void> {
+    const locale = useSettingsStore.getState().settings?.locale || 'en';
+    const isIt = locale === 'it';
+
+    // Mark profile active in Demo Mode FIRST so public leaderboard/stats stay masked even during seeding
+    await profileService.updateProfile(userId, {
+      demoStatus: 'active',
+    });
+
     const psAcc = await bankrollService.createAccount(userId, {
       platform: 'pokerstars',
       name: 'PokerStars',
-      balance: 2140,
+      balance: 0,
       currency: 'EUR',
       category: 'poker_room',
     });
     const ggAcc = await bankrollService.createAccount(userId, {
       platform: 'ggpoker',
       name: 'GGPoker',
-      balance: 1680,
+      balance: 0,
       currency: 'EUR',
       category: 'poker_room',
     });
     const winaAcc = await bankrollService.createAccount(userId, {
       platform: 'winamax',
       name: 'Winamax',
-      balance: 960,
+      balance: 0,
       currency: 'EUR',
       category: 'poker_room',
     });
     const skrillAcc = await bankrollService.createAccount(userId, {
       platform: 'other',
       name: 'Skrill Grind Wallet',
-      balance: 1500,
+      balance: 0,
       currency: 'EUR',
       category: 'e_wallet',
     });
     const bankAcc = await bankrollService.createAccount(userId, {
       platform: 'other',
-      name: 'Fineco Conto Personale',
-      balance: 4800,
+      name: isIt ? 'Fineco Conto Personale' : 'Personal Bank Account',
+      balance: 0,
       currency: 'EUR',
       category: 'bank_account',
     });
@@ -96,7 +106,9 @@ export const demoService = {
         cashesCount: 6,
         totalBuyIns: 560,
         totalCashes: 880,
-        notes: '[DEMO] Sessione serale MTT: 4° posto al Bounty Builder €20',
+        notes: isIt
+          ? '[DEMO] Sessione serale MTT: 4° posto al Bounty Builder €20'
+          : '[DEMO] Evening MTT session: 4th place in €20 Bounty Builder',
         splits: [
           { accountId: psAcc.id, amount: 220 },
           { accountId: ggAcc.id, amount: 100 },
@@ -110,7 +122,9 @@ export const demoService = {
         cashesCount: 3,
         totalBuyIns: 480,
         totalCashes: 290,
-        notes: '[DEMO] Pochi spot favorevoli in late stage, persi 2 flip a 15 left',
+        notes: isIt
+          ? '[DEMO] Pochi spot favorevoli in late stage, persi 2 flip a 15 left'
+          : '[DEMO] Few favorable late-stage spots, lost 2 flips with 15 left',
         splits: [
           { accountId: psAcc.id, amount: -110 },
           { accountId: winaAcc.id, amount: -80 },
@@ -124,7 +138,9 @@ export const demoService = {
         cashesCount: 8,
         totalBuyIns: 780,
         totalCashes: 1420,
-        notes: '[DEMO] Domenicale solido: Final Table al Mini Million e 2° nel €15 PKO!',
+        notes: isIt
+          ? '[DEMO] Domenicale solido: Final Table al Mini Million e 2° nel €15 PKO!'
+          : '[DEMO] Solid Sunday grind: Mini Million Final Table and 2nd in €15 PKO!',
         splits: [
           { accountId: psAcc.id, amount: 260 },
           { accountId: ggAcc.id, amount: 280 },
@@ -139,7 +155,9 @@ export const demoService = {
         cashesCount: 5,
         totalBuyIns: 520,
         totalCashes: 700,
-        notes: '[DEMO] Grind infrasettimanale costante, ottime taglie sui PKO',
+        notes: isIt
+          ? '[DEMO] Grind infrasettimanale costante, ottime taglie sui PKO'
+          : '[DEMO] Steady mid-week grind, strong PKO bounty pickups',
         splits: [
           { accountId: ggAcc.id, amount: 110 },
           { accountId: winaAcc.id, amount: 70 },
@@ -153,7 +171,9 @@ export const demoService = {
         cashesCount: 4,
         totalBuyIns: 620,
         totalCashes: 380,
-        notes: '[DEMO] Cooler KK vs AA in bolla FT sul €30 Daily',
+        notes: isIt
+          ? '[DEMO] Cooler KK vs AA in bolla FT sul €30 Daily'
+          : '[DEMO] Cooler KK vs AA on the FT bubble in €30 Daily',
         splits: [
           { accountId: psAcc.id, amount: -140 },
           { accountId: ggAcc.id, amount: -100 },
@@ -167,7 +187,9 @@ export const demoService = {
         cashesCount: 7,
         totalBuyIns: 640,
         totalCashes: 1050,
-        notes: '[DEMO] 2° posto al Colosseum €20 e buoni piazzamenti su Winamax',
+        notes: isIt
+          ? '[DEMO] 2° posto al Colosseum €20 e buoni piazzamenti su Winamax'
+          : '[DEMO] 2nd place in €20 Colosseum and solid runs on Winamax',
         splits: [
           { accountId: psAcc.id, amount: 280 },
           { accountId: winaAcc.id, amount: 130 },
@@ -181,7 +203,9 @@ export const demoService = {
         cashesCount: 8,
         totalBuyIns: 740,
         totalCashes: 1260,
-        notes: '[DEMO] Grande domenica! 3° posto al €25 Sunday Special PKO',
+        notes: isIt
+          ? '[DEMO] Grande domenica! 3° posto al €25 Sunday Special PKO'
+          : '[DEMO] Big Sunday! 3rd place in €25 Sunday Special PKO',
         splits: [
           { accountId: psAcc.id, amount: 340 },
           { accountId: ggAcc.id, amount: 180 },
@@ -195,7 +219,9 @@ export const demoService = {
         cashesCount: 3,
         totalBuyIns: 440,
         totalCashes: 290,
-        notes: '[DEMO] Sessione infrasettimanale corta, card dead nel finale',
+        notes: isIt
+          ? '[DEMO] Sessione infrasettimanale corta, card dead nel finale'
+          : '[DEMO] Short mid-week session, card dead late',
         splits: [
           { accountId: ggAcc.id, amount: -90 },
           { accountId: winaAcc.id, amount: -60 },
@@ -209,7 +235,9 @@ export const demoService = {
         cashesCount: 6,
         totalBuyIns: 560,
         totalCashes: 750,
-        notes: '[DEMO] Deep run sul €20 Battle Royale e ottimo ITM %',
+        notes: isIt
+          ? '[DEMO] Deep run sul €20 Battle Royale e ottimo ITM %'
+          : '[DEMO] Deep run in €20 Battle Royale and strong ITM %',
         splits: [
           { accountId: psAcc.id, amount: 90 },
           { accountId: winaAcc.id, amount: 100 },
@@ -223,7 +251,9 @@ export const demoService = {
         cashesCount: 7,
         totalBuyIns: 700,
         totalCashes: 1000,
-        notes: '[DEMO] Chiusa la settimana in spinta con FT sul €30 Bounty Hunter!',
+        notes: isIt
+          ? '[DEMO] Chiusa la settimana in spinta con FT sul €30 Bounty Hunter!'
+          : '[DEMO] Closed the week strong with €30 Bounty Hunter FT!',
         splits: [
           { accountId: ggAcc.id, amount: 200 },
           { accountId: winaAcc.id, amount: 100 },
@@ -270,11 +300,16 @@ export const demoService = {
       if (txErr) throw txErr;
     }
 
+    const { error: reconcileErr } = await supabase.rpc('reconcile_user_account_balances');
+    if (reconcileErr) throw reconcileErr;
+
     const { error: goalsErr } = await supabase.from('goals').insert([
       {
         user_id: userId,
-        title: '[DEMO] Volume Mensile: 400 MTT',
-        description: 'Mantenere costanza di volume sulle 3 room principali',
+        title: isIt ? '[DEMO] Volume Mensile: 400 MTT' : '[DEMO] Monthly Volume: 400 MTT',
+        description: isIt
+          ? 'Mantenere costanza di volume sulle 3 room principali'
+          : 'Maintain consistent volume across the 3 main rooms',
         type: 'volume',
         target_value: 400,
         current_value: 295,
@@ -284,8 +319,10 @@ export const demoService = {
       },
       {
         user_id: userId,
-        title: '[DEMO] Target Profitto: €2.500',
-        description: 'Obiettivo profitto netto MTT per il mese corrente',
+        title: isIt ? '[DEMO] Target Profitto: €2.500' : '[DEMO] Profit Target: €2,500',
+        description: isIt
+          ? 'Obiettivo profitto netto MTT per il mese corrente'
+          : 'Net MTT profit goal for the current month',
         type: 'profit',
         target_value: 2500,
         current_value: 1980,
@@ -295,8 +332,10 @@ export const demoService = {
       },
       {
         user_id: userId,
-        title: '[DEMO] Bankroll Level-Up: €6.000',
-        description: 'Raggiungere €6.000 di Playable Bankroll per shot ABI €35',
+        title: isIt ? '[DEMO] Bankroll Level-Up: €6.000' : '[DEMO] Bankroll Level-Up: €6,000',
+        description: isIt
+          ? 'Raggiungere €6.000 di Playable Bankroll per shot ABI €35'
+          : 'Reach €6,000 Playable Bankroll to take a shot at €35 ABI',
         type: 'bankroll',
         target_value: 6000,
         current_value: 4780,
@@ -315,18 +354,20 @@ export const demoService = {
   },
 
   /**
-   * Completely wipes all sessions, bankroll accounts, transactions, goals, and achievements
+   * Completely wipes all sessions, bankroll accounts, transactions, goals, social posts, and achievements
    * for the user so they start 100% clean from zero (`demo_status = 'cleared'`).
    */
   async clearDemoData(userId: string): Promise<void> {
-    const [txRes, sessRes, goalsRes] = await Promise.all([
+    const [txRes, sessRes, goalsRes, postsRes] = await Promise.all([
       supabase.from('bankroll_transactions').delete().eq('user_id', userId),
       supabase.from('sessions').delete().eq('user_id', userId),
       supabase.from('goals').delete().eq('user_id', userId),
+      supabase.from('social_posts').delete().eq('author_id', userId),
     ]);
     if (txRes.error) throw txRes.error;
     if (sessRes.error) throw sessRes.error;
     if (goalsRes.error) throw goalsRes.error;
+    if (postsRes.error) throw postsRes.error;
 
     const { error: accErr } = await supabase.from('bankroll_accounts').delete().eq('user_id', userId);
     if (accErr) throw accErr;
@@ -345,6 +386,9 @@ export const demoService = {
     useBankrollStore.getState().setTransactions([]);
     useGoalsStore.getState().setGoals([]);
     useGoalsStore.getState().setAchievements([]);
+    useSocialStore.setState((state) => ({
+      feed: state.feed.filter((post) => post.authorId !== userId),
+    }));
 
     const currentProfile = useProfileStore.getState().profile;
     if (currentProfile) {

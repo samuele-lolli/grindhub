@@ -13,6 +13,8 @@ import type {
   TournamentType,
   TimeFilter,
   BankrollHealthStatus,
+  BankrollAccount,
+  BankrollTransaction,
 } from '@/types';
 
 // ---------------------------------------------------------------------------
@@ -443,6 +445,122 @@ export function filterSessionsByTime(sessions: Session[], filter: TimeFilter): S
   cutoff.setHours(0, 0, 0, 0);
   const cutoffStr = format(cutoff, 'yyyy-MM-dd');
   return sessions.filter((s) => isoToDateInput(s.date) >= cutoffStr);
+}
+
+/**
+ * Formats a `'yyyy-MM-dd'` calendar date for chart axes, including a 2-digit year
+ * whenever the chart spans multiple calendar years.
+ */
+export function formatChartDayLabel(dateStr: string, includeYear: boolean): string {
+  const parts = dateStr.split('-');
+  if (parts.length !== 3) return dateStr;
+  return includeYear ? `${parts[1]}/${parts[2]}/${parts[0].slice(2)}` : `${parts[1]}/${parts[2]}`;
+}
+
+/**
+ * Reconstructs the daily Playable Bankroll curve from `poker_room` accounts and their
+ * ledger transactions. Anchors `"Initial Balance"` entries to the earliest activity date
+ * of their respective account so backdated entries never push historical balances negative.
+ */
+export function buildPlayableBankrollCurve(
+  accounts: BankrollAccount[],
+  transactions: BankrollTransaction[],
+  filter: TimeFilter = 'all'
+): { labels: string[]; values: number[] } {
+  const playableAccounts = accounts.filter((a) => a.category === 'poker_room');
+  const totalBankroll = playableAccounts.reduce((sum, a) => sum + a.balance, 0);
+  const playableAccountIds = new Set(playableAccounts.map((a) => a.id));
+  const accountById = new Map(playableAccounts.map((a) => [a.id, a]));
+
+  const earliestAccountTxDay = new Map<string, string>();
+  transactions.forEach((tx) => {
+    if (!playableAccountIds.has(tx.accountId)) return;
+    const key = isoToDateInput(tx.date);
+    const prev = earliestAccountTxDay.get(tx.accountId);
+    if (!prev || key < prev) {
+      earliestAccountTxDay.set(tx.accountId, key);
+    }
+  });
+
+  const dayChanges = new Map<string, number>();
+  const todayStr = format(new Date(), 'yyyy-MM-dd');
+  let earliestDay = todayStr;
+  let hasPlayableTx = false;
+
+  transactions.forEach((tx) => {
+    if (!playableAccountIds.has(tx.accountId)) return;
+    hasPlayableTx = true;
+    const delta =
+      tx.type === 'withdrawal'
+        ? -Math.abs(tx.amount)
+        : tx.type === 'deposit'
+          ? Math.abs(tx.amount)
+          : tx.amount;
+    let key = isoToDateInput(tx.date);
+    if (tx.notes === 'Initial Balance') {
+      const earliestForAcc = earliestAccountTxDay.get(tx.accountId);
+      const accCreatedAt = accountById.get(tx.accountId)?.createdAt;
+      const accCreatedDay = accCreatedAt ? isoToDateInput(accCreatedAt) : undefined;
+      if (earliestForAcc && earliestForAcc < key) key = earliestForAcc;
+      if (accCreatedDay && accCreatedDay < key) key = accCreatedDay;
+    }
+    dayChanges.set(key, (dayChanges.get(key) || 0) + delta);
+    if (key < earliestDay) earliestDay = key;
+  });
+
+  if (!hasPlayableTx && totalBankroll === 0) {
+    return { labels: [], values: [] };
+  }
+
+  const baselineStartD = new Date(`${earliestDay}T12:00:00Z`);
+  if (!hasPlayableTx || earliestDay === todayStr) {
+    baselineStartD.setUTCDate(baselineStartD.getUTCDate() - 1);
+  }
+  const todayD = new Date(`${todayStr}T12:00:00Z`);
+
+  const totalSpanDays = Math.min(
+    7300,
+    Math.max(2, Math.ceil((todayD.getTime() - baselineStartD.getTime()) / 86400000) + 1)
+  );
+
+  const allDays: string[] = [];
+  for (let i = 0; i < totalSpanDays; i++) {
+    const d = new Date(baselineStartD.getTime() + i * 86400000);
+    allDays.push(d.toISOString().split('T')[0]);
+  }
+
+  const byDay = new Map<string, number>();
+  let runningBankroll = totalBankroll;
+  for (let i = allDays.length - 1; i >= 0; i--) {
+    const key = allDays[i];
+    byDay.set(key, Math.round(runningBankroll * 100) / 100);
+    if (dayChanges.has(key)) {
+      runningBankroll -= dayChanges.get(key)!;
+    }
+  }
+
+  let chronologicalDays = Array.from(byDay.keys()).sort();
+
+  if (filter !== 'all') {
+    const cutoffStr = format(getTimeFilterDate(filter), 'yyyy-MM-dd');
+    const filteredDays = chronologicalDays.filter((d) => d >= cutoffStr);
+    if (filteredDays.length >= 2) {
+      chronologicalDays = filteredDays;
+    } else {
+      chronologicalDays = [cutoffStr, todayStr];
+      if (!byDay.has(cutoffStr)) byDay.set(cutoffStr, totalBankroll);
+      if (!byDay.has(todayStr)) byDay.set(todayStr, totalBankroll);
+    }
+  }
+
+  const firstYear = chronologicalDays[0]?.slice(0, 4);
+  const lastYear = chronologicalDays[chronologicalDays.length - 1]?.slice(0, 4);
+  const includeYear = chronologicalDays.length > 365 || firstYear !== lastYear;
+
+  return {
+    labels: chronologicalDays.map((d) => formatChartDayLabel(d, includeYear)),
+    values: chronologicalDays.map((d) => byDay.get(d) ?? totalBankroll),
+  };
 }
 
 // ---------------------------------------------------------------------------

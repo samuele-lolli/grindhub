@@ -61,23 +61,23 @@ export function Sidebar() {
       </nav>
 
       <div className={styles.legalLinks}>
-        <Link href="/privacy">Privacy</Link>
+        <Link href="/privacy">{t.nav.privacy}</Link>
         <span>•</span>
-        <Link href="/terms">Terms</Link>
+        <Link href="/terms">{t.nav.terms}</Link>
       </div>
 
       <div className={styles.userSection}>
         <div className={styles.userAvatarWrap}>
-          <Avatar name={profile?.displayName || 'User'} src={profile?.avatar} size="md" />
+          <Avatar name={profile?.displayName || t.nav.userFallback} src={profile?.avatar} size="md" />
         </div>
         <div className={styles.userInfo}>
-          <span className={styles.userName}>{profile?.displayName || 'Set up profile'}</span>
-          <span className={styles.userTag}>@{profile?.username || 'guest'}</span>
+          <span className={styles.userName}>{profile?.displayName || t.profile.settingUp}</span>
+          <span className={styles.userTag}>@{profile?.username || t.nav.guestTag}</span>
         </div>
         <button 
           onClick={() => supabase.auth.signOut()} 
           className={styles.logoutBtn}
-          title="Log out"
+          title={t.nav.logout}
         >
           <LogOut size={18} />
         </button>

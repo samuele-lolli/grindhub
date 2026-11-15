@@ -19,7 +19,7 @@ CREATE TABLE IF NOT EXISTS profiles (
   achievements TEXT[] DEFAULT '{}',
   demo_status TEXT NOT NULL DEFAULT 'uninitialized' CHECK (demo_status IN ('uninitialized', 'active', 'cleared')),
   privacy JSONB DEFAULT '{"showProfit": true, "showROI": true, "showITM": true, "showVolume": true, "showAvgBuyIn": true, "showHourlyRate": true, "showBiggestWin": true, "showCurrentStreak": true, "autoShareGoals": false}'::jsonb,
-  preferences JSONB NOT NULL DEFAULT '{"currency": "EUR", "locale": "it", "theme": "dark", "defaultPlatform": "pokerstars", "autoShareSessions": false}'::jsonb,
+  preferences JSONB NOT NULL DEFAULT '{"currency": "EUR", "locale": "en", "theme": "dark", "defaultPlatform": "pokerstars", "autoShareSessions": false}'::jsonb,
   created_at TIMESTAMPTZ DEFAULT NOW(),
   updated_at TIMESTAMPTZ DEFAULT NOW()
 );
@@ -55,7 +55,7 @@ CREATE TABLE IF NOT EXISTS bankroll_transactions (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id UUID REFERENCES profiles(id) ON DELETE CASCADE NOT NULL,
   account_id UUID REFERENCES bankroll_accounts(id) ON DELETE CASCADE NOT NULL,
-  type TEXT NOT NULL CHECK (type IN ('deposit', 'withdrawal', 'session_result', 'transfer')),
+  type TEXT NOT NULL CHECK (type IN ('deposit', 'withdrawal', 'session_result', 'transfer', 'adjustment')),
   amount NUMERIC NOT NULL,
   date TIMESTAMPTZ NOT NULL,
   notes TEXT,
@@ -254,20 +254,20 @@ BEGIN
     '[^a-zA-Z0-9_]', '', 'g'
   ));
   IF char_length(base_username) < 3 THEN
-    base_username := 'player_' || substr(replace(new.id::text, '-', ''), 1, 4);
+    base_username := 'player';
   END IF;
   base_username := substr(base_username, 1, 22);
 
   final_username := base_username;
-  IF EXISTS (SELECT 1 FROM public.profiles WHERE username = final_username) THEN
-    final_username := base_username || '_' || substr(replace(new.id::text, '-', ''), 1, 6);
-  END IF;
+  WHILE EXISTS (SELECT 1 FROM public.profiles WHERE username = final_username) LOOP
+    final_username := base_username || '_' || substr(md5(random()::text || new.id::text), 1, 6);
+  END LOOP;
 
   INSERT INTO public.profiles (id, username, display_name, avatar_url)
   VALUES (
     new.id,
     final_username,
-    coalesce(new.raw_user_meta_data->>'full_name', coalesce(new.raw_user_meta_data->>'user_name', split_part(new.email, '@', 1), 'Player')),
+    coalesce(new.raw_user_meta_data->>'full_name', new.raw_user_meta_data->>'name', final_username),
     new.raw_user_meta_data->>'avatar_url'
   )
   ON CONFLICT (id) DO NOTHING;
@@ -287,34 +287,28 @@ CREATE TRIGGER on_auth_user_created
 -- 5. Transactional & Privacy-Aware RPC Functions
 -- ============================================================
 
-CREATE OR REPLACE FUNCTION public.update_account_balance(
-  p_account_id UUID,
-  p_delta NUMERIC
-)
-RETURNS NUMERIC
+CREATE OR REPLACE FUNCTION public.protect_bankroll_balance()
+RETURNS TRIGGER
 LANGUAGE plpgsql
-SECURITY INVOKER SET search_path = public
+SET search_path = public
 AS $$
-DECLARE
-  new_balance NUMERIC;
 BEGIN
-  UPDATE public.bankroll_accounts
-  SET balance = balance + p_delta,
-      updated_at = now()
-  WHERE id = p_account_id
-    AND user_id = (SELECT auth.uid())
-  RETURNING balance INTO new_balance;
-
-  IF NOT FOUND THEN
-    RAISE EXCEPTION 'Account % not found or unauthorized', p_account_id;
+  IF NEW.balance IS DISTINCT FROM OLD.balance
+     AND current_user = 'authenticated'
+     AND current_setting('grindhub.allow_balance_update', true) IS DISTINCT FROM 'true' THEN
+    RAISE EXCEPTION 'Direct balance modification prohibited';
   END IF;
-
-  RETURN new_balance;
+  RETURN NEW;
 END;
 $$;
 
-REVOKE EXECUTE ON FUNCTION public.update_account_balance(UUID, NUMERIC) FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public.update_account_balance(UUID, NUMERIC) TO authenticated;
+DROP TRIGGER IF EXISTS trg_protect_bankroll_balance ON public.bankroll_accounts;
+CREATE TRIGGER trg_protect_bankroll_balance
+  BEFORE UPDATE OF balance ON public.bankroll_accounts
+  FOR EACH ROW
+  EXECUTE FUNCTION public.protect_bankroll_balance();
+
+REVOKE ALL ON FUNCTION public.protect_bankroll_balance() FROM PUBLIC, anon;
 
 CREATE OR REPLACE FUNCTION public.record_bankroll_transaction(
   p_account_id UUID,
@@ -338,6 +332,10 @@ BEGIN
     RAISE EXCEPTION 'Authentication required';
   END IF;
 
+  IF p_type NOT IN ('deposit', 'withdrawal', 'session_result', 'transfer', 'adjustment') THEN
+    RAISE EXCEPTION 'Invalid transaction type: %', p_type;
+  END IF;
+
   IF p_type = 'withdrawal' THEN
     v_delta := -abs(p_amount);
     v_stored_amount := abs(p_amount);
@@ -349,11 +347,13 @@ BEGIN
     v_stored_amount := p_amount;
   END IF;
 
+  PERFORM set_config('grindhub.allow_balance_update', 'true', true);
   UPDATE public.bankroll_accounts
   SET balance = balance + v_delta,
       updated_at = now()
   WHERE id = p_account_id AND user_id = v_uid
   RETURNING balance INTO v_new_balance;
+  PERFORM set_config('grindhub.allow_balance_update', 'false', true);
 
   IF NOT FOUND THEN
     RAISE EXCEPTION 'Account % not found or unauthorized', p_account_id;
@@ -369,6 +369,9 @@ BEGIN
   );
 END;
 $$;
+
+REVOKE ALL ON FUNCTION public.record_bankroll_transaction(UUID, TEXT, NUMERIC, TIMESTAMPTZ, TEXT) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.record_bankroll_transaction(UUID, TEXT, NUMERIC, TIMESTAMPTZ, TEXT) TO authenticated, service_role;
 
 CREATE OR REPLACE FUNCTION public.record_bankroll_transfer(
   p_from_account_id UUID,
@@ -409,11 +412,13 @@ BEGIN
   SELECT name INTO v_to_name FROM public.bankroll_accounts WHERE id = p_to_account_id AND user_id = v_uid;
   IF NOT FOUND THEN RAISE EXCEPTION 'Destination account not found or unauthorized'; END IF;
 
+  PERFORM set_config('grindhub.allow_balance_update', 'true', true);
   UPDATE public.bankroll_accounts SET balance = balance - v_abs, updated_at = now()
   WHERE id = p_from_account_id AND user_id = v_uid RETURNING balance INTO v_from_bal;
 
   UPDATE public.bankroll_accounts SET balance = balance + v_abs, updated_at = now()
   WHERE id = p_to_account_id AND user_id = v_uid RETURNING balance INTO v_to_bal;
+  PERFORM set_config('grindhub.allow_balance_update', 'false', true);
 
   v_suffix := CASE WHEN COALESCE(btrim(p_notes), '') <> '' THEN ' — ' || btrim(p_notes) ELSE '' END;
 
@@ -434,6 +439,9 @@ BEGIN
 END;
 $$;
 
+REVOKE ALL ON FUNCTION public.record_bankroll_transfer(UUID, UUID, NUMERIC, TIMESTAMPTZ, TEXT) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.record_bankroll_transfer(UUID, UUID, NUMERIC, TIMESTAMPTZ, TEXT) TO authenticated, service_role;
+
 CREATE OR REPLACE FUNCTION public.reconcile_user_account_balances()
 RETURNS JSONB
 LANGUAGE plpgsql
@@ -446,6 +454,7 @@ BEGIN
     RAISE EXCEPTION 'Authentication required';
   END IF;
 
+  PERFORM set_config('grindhub.allow_balance_update', 'true', true);
   UPDATE public.bankroll_accounts a
   SET balance = COALESCE((
     SELECT SUM(
@@ -460,6 +469,7 @@ BEGIN
   ), 0),
   updated_at = now()
   WHERE a.user_id = v_uid;
+  PERFORM set_config('grindhub.allow_balance_update', 'false', true);
 
   RETURN COALESCE((
     SELECT jsonb_agg(jsonb_build_object('id', a.id, 'balance', a.balance))
@@ -468,6 +478,9 @@ BEGIN
   ), '[]'::jsonb);
 END;
 $$;
+
+REVOKE ALL ON FUNCTION public.reconcile_user_account_balances() FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.reconcile_user_account_balances() TO authenticated, service_role;
 
 CREATE OR REPLACE FUNCTION public.get_player_public_stats(target_user_id UUID)
 RETURNS JSON
@@ -503,10 +516,10 @@ BEGIN
   FROM public.profiles WHERE id = target_user_id;
   IF NOT FOUND THEN RETURN NULL; END IF;
 
-  IF v_demo_status = 'active' AND target_user_id <> v_caller THEN
+  IF COALESCE(v_demo_status, 'uninitialized') = 'active' THEN
     RETURN json_build_object(
       'totalProfit', NULL, 'roi', NULL, 'itm', NULL,
-      'totalSessions', 0, 'totalTournaments', 0,
+      'totalSessions', NULL, 'totalTournaments', NULL,
       'avgBuyIn', NULL, 'hourlyRate', NULL, 'biggestWin', NULL, 'currentStreak', NULL
     );
   END IF;
@@ -515,7 +528,7 @@ BEGIN
     COUNT(*), COALESCE(SUM(event_count), 0), COALESCE(SUM(cashes_count), 0),
     COALESCE(SUM(total_buy_ins), 0), COALESCE(SUM(total_cashes), 0),
     COALESCE(SUM(total_cashes - total_buy_ins), 0), COALESCE(SUM(duration), 0),
-    COALESCE(MAX(total_cashes - total_buy_ins), 0)
+    GREATEST(COALESCE(MAX(total_cashes - total_buy_ins), 0), 0)
   INTO
     v_total_sessions, v_total_tournaments, v_cashes_count,
     v_total_buy_ins, v_total_cashes, v_total_profit, v_total_minutes, v_biggest_win
@@ -560,7 +573,7 @@ END;
 $$;
 
 REVOKE ALL ON FUNCTION public.get_player_public_stats(UUID) FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public.get_player_public_stats(UUID) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.get_player_public_stats(UUID) TO authenticated, service_role;
 
 CREATE OR REPLACE FUNCTION public.get_community_leaderboard()
 RETURNS JSONB
@@ -602,7 +615,7 @@ BEGIN
         ) AS "kudosReceived"
       FROM public.profiles pr
       LEFT JOIN public.sessions s ON s.user_id = pr.id
-      WHERE pr.demo_status <> 'active'
+      WHERE COALESCE(pr.demo_status, 'uninitialized') <> 'active'
         AND COALESCE((pr.privacy->>'showVolume')::boolean, true) = true
       GROUP BY pr.id, pr.display_name, pr.username, pr.avatar_url, pr.privacy
       HAVING COUNT(s.id) > 0
@@ -614,4 +627,14 @@ END;
 $$;
 
 REVOKE ALL ON FUNCTION public.get_community_leaderboard() FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public.get_community_leaderboard() TO authenticated;
+GRANT EXECUTE ON FUNCTION public.get_community_leaderboard() TO authenticated, service_role;
+
+-- 6. Idempotent Legacy Cleanup & Data Normalization
+DROP FUNCTION IF EXISTS public.get_trending_discussions();
+DROP FUNCTION IF EXISTS public.update_account_balance(UUID, NUMERIC);
+DROP INDEX IF EXISTS public.idx_sessions_user_id;
+DROP INDEX IF EXISTS public.idx_goals_user_id;
+DROP INDEX IF EXISTS public.idx_bankroll_transactions_user_id;
+DROP INDEX IF EXISTS public.idx_bankroll_transactions_date;
+ALTER TABLE public.profiles ALTER COLUMN years_playing SET DEFAULT 0;
+UPDATE public.bankroll_transactions SET type = 'adjustment' WHERE notes = 'Quick sync' AND type = 'session_result';

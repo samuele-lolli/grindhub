@@ -208,17 +208,4 @@ export const socialService = {
       kudosReceived: Number(row.kudosReceived || 0),
     }));
   },
-
-  async fetchTrendingDiscussions(): Promise<{ postId: string; authorName: string; content: string; score: number }[]> {
-    const { data, error } = await supabase.rpc('get_trending_discussions');
-    if (error || !data) {
-      return [];
-    }
-    return (data as Array<{ post_id: string; author_name: string; content: string; score: number }>).map(d => ({
-      postId: d.post_id,
-      authorName: d.author_name,
-      content: d.content,
-      score: d.score,
-    }));
-  },
 };

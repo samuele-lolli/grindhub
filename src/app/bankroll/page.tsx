@@ -44,10 +44,18 @@ import {
   cn,
   isoToDateInput,
   downloadCsv,
+  buildPlayableBankrollCurve,
 } from '@/lib/utils';
 import { Tooltip as UITooltip } from '@/components/ui/Tooltip';
-import type { Platform, BankrollCategory } from '@/types';
+import type { Platform, BankrollCategory, TimeFilter } from '@/types';
 import styles from './page.module.css';
+
+const CHART_PERIOD_IDS: TimeFilter[] = ['7d', '30d', '90d', '1y', 'all'];
+const getTodayDateInput = () => format(new Date(), 'yyyy-MM-dd');
+const resolveTxIsoDate = (dateInput: string) =>
+  !dateInput || dateInput === getTodayDateInput()
+    ? new Date().toISOString()
+    : `${dateInput}T12:00:00.000Z`;
 
 const Line = dynamic(() => import('react-chartjs-2').then((mod) => mod.Line), { ssr: false });
 const Doughnut = dynamic(() => import('react-chartjs-2').then((mod) => mod.Doughnut), { ssr: false });
@@ -96,6 +104,7 @@ export default function BankrollPage() {
   const [deleteAccConfirmId, setDeleteAccConfirmId] = useState<string | null>(null);
   const [txFilter, setTxFilter] = useState<'all' | 'sessions' | 'cashflow' | 'transfers'>('all');
   const [accountFilter, setAccountFilter] = useState<string>('all');
+  const [chartPeriod, setChartPeriod] = useState<TimeFilter>('all');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [reversingTxId, setReversingTxId] = useState<string | null>(null);
 
@@ -103,6 +112,7 @@ export default function BankrollPage() {
     type: 'deposit' as 'deposit' | 'withdrawal',
     amount: '',
     accountId: '',
+    date: getTodayDateInput(),
     notes: '',
   });
   const [accForm, setAccForm] = useState({
@@ -115,6 +125,7 @@ export default function BankrollPage() {
     fromId: '',
     toId: '',
     amount: '',
+    date: getTodayDateInput(),
     notes: '',
   });
 
@@ -136,12 +147,16 @@ export default function BankrollPage() {
     let externalDeposits = 0;
     let realLifeCashouts = 0;
     let syncedSessionNet = 0;
+    let netAdjustments = 0;
 
     transactions.forEach((tx) => {
       const isLegacyTransfer = tx.notes?.includes('→') || tx.notes?.includes('←');
       if (tx.type === 'transfer' || isLegacyTransfer) return;
 
-      if (tx.type === 'deposit' && tx.notes !== 'Initial Balance') {
+      const isAdjustment = tx.type === 'adjustment' || tx.notes === 'Quick sync';
+      if (isAdjustment) {
+        netAdjustments += tx.amount;
+      } else if (tx.type === 'deposit' && tx.notes !== 'Initial Balance') {
         externalDeposits += Math.abs(tx.amount);
       } else if (tx.type === 'withdrawal') {
         realLifeCashouts += Math.abs(tx.amount);
@@ -154,6 +169,7 @@ export default function BankrollPage() {
       externalDeposits: Math.round(externalDeposits * 100) / 100,
       realLifeCashouts: Math.round(realLifeCashouts * 100) / 100,
       syncedSessionNet: Math.round(syncedSessionNet * 100) / 100,
+      netAdjustments: Math.round(netAdjustments * 100) / 100,
     };
   }, [transactions]);
 
@@ -188,59 +204,15 @@ export default function BankrollPage() {
     return () => window.removeEventListener('keydown', handleEsc);
   }, [showTxModal, showAccModal, showTransferModal, showSyncModal, isSubmitting]);
 
-  // Historical Playable Bankroll Curve (Timezone-safe)
+  // Historical Playable Bankroll Curve (Timezone-safe, Initial Balance anchored)
   const chartData = useMemo(() => {
-    const playableAccountIds = new Set(
-      accounts.filter((a) => a.category === 'poker_room').map((a) => a.id)
-    );
-    const dayChanges = new Map<string, number>();
-    let earliestDay = format(new Date(), 'yyyy-MM-dd');
-
-    transactions.forEach((tx) => {
-      if (playableAccountIds.has(tx.accountId) && tx.notes !== 'Initial Balance') {
-        const delta = tx.type === 'withdrawal' ? -Math.abs(tx.amount) : tx.amount;
-        const key = isoToDateInput(tx.date);
-        dayChanges.set(key, (dayChanges.get(key) || 0) + delta);
-        if (key < earliestDay) earliestDay = key;
-      }
-    });
-
-    const todayStr = format(new Date(), 'yyyy-MM-dd');
-    const startD = new Date(`${earliestDay}T12:00:00Z`);
-    startD.setUTCDate(startD.getUTCDate() - 1);
-    const todayD = new Date(`${todayStr}T12:00:00Z`);
-    const totalDays = Math.min(
-      3650,
-      Math.max(2, Math.ceil((todayD.getTime() - startD.getTime()) / 86400000) + 1)
-    );
-
-    const allDays: string[] = [];
-    for (let i = 0; i < totalDays; i++) {
-      const d = new Date(startD.getTime() + i * 86400000);
-      allDays.push(d.toISOString().split('T')[0]);
-    }
-
-    const byDay = new Map<string, number>();
-    let runningBankroll = playableBankroll;
-
-    for (let i = allDays.length - 1; i >= 0; i--) {
-      const key = allDays[i];
-      byDay.set(key, Math.round(runningBankroll * 100) / 100);
-      if (dayChanges.has(key)) {
-        runningBankroll -= dayChanges.get(key)!;
-      }
-    }
-
-    const chronologicalDays = Array.from(byDay.keys()).sort();
+    const curve = buildPlayableBankrollCurve(accounts, transactions, chartPeriod);
 
     return {
-      labels: chronologicalDays.map((d) => {
-        const parts = d.split('-');
-        return `${parts[1]}/${parts[2]}`;
-      }),
+      labels: curve.labels,
       datasets: [
         {
-          data: chronologicalDays.map((d) => byDay.get(d)!),
+          data: curve.values,
           borderColor: '#00e599',
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
           backgroundColor: (ctx: any) => {
@@ -254,13 +226,13 @@ export default function BankrollPage() {
           },
           fill: true,
           cubicInterpolationMode: 'monotone' as const,
-          pointRadius: chronologicalDays.length <= 24 ? 3 : 0,
+          pointRadius: curve.labels.length <= 24 ? 3 : 0,
           pointHoverRadius: 5,
           borderWidth: 2,
         },
       ],
     };
-  }, [transactions, playableBankroll, accounts]);
+  }, [transactions, accounts, chartPeriod]);
 
   const donutData = useMemo(() => {
     const data = accounts.filter((a) => a.balance > 0);
@@ -294,14 +266,14 @@ export default function BankrollPage() {
         type: txForm.type,
         amount: parseFloat(txForm.amount),
         accountId: txForm.accountId,
-        date: new Date().toISOString(),
+        date: resolveTxIsoDate(txForm.date),
         notes: txForm.notes,
       });
       toast.success(
         txForm.type === 'deposit' ? t.bankroll.depositSavedToast : t.bankroll.withdrawalSavedToast
       );
       setShowTxModal(false);
-      setTxForm({ type: 'deposit', amount: '', accountId: '', notes: '' });
+      setTxForm({ type: 'deposit', amount: '', accountId: '', date: getTodayDateInput(), notes: '' });
     } catch {
       toast.error(t.bankroll.txErrorToast);
     } finally {
@@ -349,11 +321,12 @@ export default function BankrollPage() {
         transferForm.fromId,
         transferForm.toId,
         parseFloat(transferForm.amount),
-        transferForm.notes || 'Internal Transfer'
+        transferForm.notes || 'Internal Transfer',
+        resolveTxIsoDate(transferForm.date)
       );
       toast.success(t.bankroll.transferSavedToast);
       setShowTransferModal(false);
-      setTransferForm({ fromId: '', toId: '', amount: '', notes: '' });
+      setTransferForm({ fromId: '', toId: '', amount: '', date: getTodayDateInput(), notes: '' });
     } catch {
       toast.error(t.bankroll.txErrorToast);
     } finally {
@@ -403,10 +376,11 @@ export default function BankrollPage() {
       if (txFilter === 'all') return true;
       const isTransfer =
         tx.type === 'transfer' || tx.notes?.includes('→') || tx.notes?.includes('←');
+      const isAdjustment = tx.type === 'adjustment' || tx.notes === 'Quick sync';
       if (txFilter === 'transfers') return isTransfer;
-      if (txFilter === 'sessions') return tx.type === 'session_result';
+      if (txFilter === 'sessions') return tx.type === 'session_result' && !isAdjustment;
       if (txFilter === 'cashflow')
-        return !isTransfer && (tx.type === 'deposit' || tx.type === 'withdrawal');
+        return !isTransfer && (tx.type === 'deposit' || tx.type === 'withdrawal' || isAdjustment);
       return true;
     });
   }, [transactions, txFilter, accountFilter]);
@@ -513,7 +487,7 @@ export default function BankrollPage() {
             <div
               style={{
                 display: 'grid',
-                gridTemplateColumns: 'repeat(3, 1fr)',
+                gridTemplateColumns: 'repeat(auto-fit, minmax(115px, 1fr))',
                 gap: '8px',
                 marginTop: '14px',
                 paddingTop: '12px',
@@ -589,6 +563,33 @@ export default function BankrollPage() {
                   {formatCurrency(cashflowKpis.syncedSessionNet, currency, true)}
                 </span>
               </div>
+              <div>
+                <span
+                  style={{
+                    display: 'block',
+                    fontSize: '10px',
+                    textTransform: 'uppercase',
+                    color: 'var(--text-muted)',
+                  }}
+                >
+                  {t.bankroll.netAdjustmentsKpi}
+                </span>
+                <span
+                  style={{
+                    fontFamily: 'var(--font-mono)',
+                    fontSize: '13px',
+                    fontWeight: 700,
+                    color:
+                      cashflowKpis.netAdjustments > 0
+                        ? 'var(--accent-green)'
+                        : cashflowKpis.netAdjustments < 0
+                          ? 'var(--accent-red)'
+                          : 'var(--text-secondary)',
+                  }}
+                >
+                  {formatCurrency(cashflowKpis.netAdjustments, currency, true)}
+                </span>
+              </div>
             </div>
           </div>
 
@@ -616,6 +617,7 @@ export default function BankrollPage() {
                     ...prev,
                     type: 'deposit',
                     accountId: accounts[0]?.id || '',
+                    date: getTodayDateInput(),
                   }));
                   setShowTxModal(true);
                 }}
@@ -637,6 +639,7 @@ export default function BankrollPage() {
                     ...prev,
                     type: 'withdrawal',
                     accountId: accounts[0]?.id || '',
+                    date: getTodayDateInput(),
                   }));
                   setShowTxModal(true);
                 }}
@@ -657,6 +660,7 @@ export default function BankrollPage() {
                     ...prev,
                     fromId: accounts[0]?.id || '',
                     toId: accounts[1]?.id || '',
+                    date: getTodayDateInput(),
                   }));
                   setShowTransferModal(true);
                 }}
@@ -785,8 +789,23 @@ export default function BankrollPage() {
         <div className={styles.mainGrid}>
           <div className={styles.chartsCol}>
             <div className={styles.card}>
-              <div className={styles.cardHeader}>
+              <div className={styles.cardHeader} style={{ flexWrap: 'wrap', gap: '8px' }}>
                 <h3 className={styles.cardTitle}>{t.bankroll.playableHistory}</h3>
+                <div className={styles.timeFilters}>
+                  {CHART_PERIOD_IDS.map((period) => (
+                    <button
+                      key={period}
+                      type="button"
+                      className={cn(
+                        styles.filterBtn,
+                        chartPeriod === period && styles.activeFilter
+                      )}
+                      onClick={() => setChartPeriod(period)}
+                    >
+                      {t.time[period]}
+                    </button>
+                  ))}
+                </div>
               </div>
               <div className={styles.chartWrap}>
                 {chartData.datasets[0].data.length > 0 ? (
@@ -941,8 +960,8 @@ export default function BankrollPage() {
                   <div className={styles.emptyState}>{t.bankroll.noTransactions}</div>
                 ) : (
                   visibleTx.map((tx) => {
-                    const accName =
-                      accounts.find((a) => a.id === tx.accountId)?.name || 'Account';
+                    const acc = accounts.find((a) => a.id === tx.accountId);
+                    const accName = acc?.name || 'Account';
                     const realAmount =
                       tx.type === 'withdrawal' ? -Math.abs(tx.amount) : tx.amount;
                     const isPositive = realAmount >= 0;
@@ -950,9 +969,10 @@ export default function BankrollPage() {
                       tx.type === 'transfer' ||
                       Boolean(tx.notes?.includes('→') || tx.notes?.includes('←'));
 
+                    const isAdjustment = tx.type === 'adjustment' || tx.notes === 'Quick sync';
                     let txLabel = t.bankroll.sessionResultLabel;
                     if (tx.notes === 'Initial Balance') txLabel = t.bankroll.initialBalanceLabel;
-                    else if (tx.notes === 'Quick sync') txLabel = t.bankroll.quickSyncAdjLabel;
+                    else if (isAdjustment) txLabel = t.bankroll.quickSyncAdjLabel;
                     else if (tx.type === 'deposit') txLabel = t.bankroll.depositLabel;
                     else if (tx.type === 'withdrawal') txLabel = t.bankroll.withdrawalLabel;
                     if (isTransfer) txLabel = t.bankroll.transferLabel;
@@ -1033,24 +1053,26 @@ export default function BankrollPage() {
                               isPositive ? styles.cgreen : styles.cred
                             )}
                           >
-                            {formatCurrency(realAmount, currency, true)}
+                            {formatCurrency(realAmount, acc?.currency || currency, true)}
                           </span>
-                          <button
-                            className={styles.deleteTxBtn}
-                            disabled={reversingTxId === tx.id}
-                            onClick={() => handleDeleteTx(tx.id)}
-                            title={
-                              tx.transferGroupId
-                                ? t.bankroll.reverseTransferTooltip
-                                : t.bankroll.reverseTxTooltip
-                            }
-                          >
-                            {reversingTxId === tx.id ? (
-                              <Loader2 size={14} />
-                            ) : (
-                              <X size={16} />
-                            )}
-                          </button>
+                          {tx.notes !== 'Initial Balance' && !tx.sessionId && (
+                            <button
+                              className={styles.deleteTxBtn}
+                              disabled={reversingTxId === tx.id}
+                              onClick={() => handleDeleteTx(tx.id)}
+                              title={
+                                tx.transferGroupId
+                                  ? t.bankroll.reverseTransferTooltip
+                                  : t.bankroll.reverseTxTooltip
+                              }
+                            >
+                              {reversingTxId === tx.id ? (
+                                <Loader2 size={14} />
+                              ) : (
+                                <X size={16} />
+                              )}
+                            </button>
+                          )}
                         </div>
                       </div>
                     );
@@ -1133,6 +1155,16 @@ export default function BankrollPage() {
                     </option>
                   ))}
                 </select>
+              </div>
+              <div className={styles.formGroup}>
+                <label>{t.sessions.date} *</label>
+                <input
+                  type="date"
+                  max={getTodayDateInput()}
+                  value={txForm.date}
+                  onChange={(e) => setTxForm({ ...txForm, date: e.target.value })}
+                  required
+                />
               </div>
               <div className={styles.formGroup}>
                 <label>{t.sessions.notes}</label>
@@ -1360,6 +1392,16 @@ export default function BankrollPage() {
                   value={transferForm.amount}
                   onChange={(e) => setTransferForm({ ...transferForm, amount: e.target.value })}
                   placeholder="0.00"
+                  required
+                />
+              </div>
+              <div className={styles.formGroup}>
+                <label>{t.sessions.date} *</label>
+                <input
+                  type="date"
+                  max={getTodayDateInput()}
+                  value={transferForm.date}
+                  onChange={(e) => setTransferForm({ ...transferForm, date: e.target.value })}
                   required
                 />
               </div>

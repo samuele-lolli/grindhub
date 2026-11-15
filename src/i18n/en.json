@@ -16,7 +16,9 @@
     "logout": "Log Out",
     "menu": "Menu",
     "privacy": "Privacy",
-    "terms": "Terms"
+    "terms": "Terms",
+    "userFallback": "User",
+    "guestTag": "guest"
   },
   "login": {
     "subtitle": "The ultimate HUD & Bankroll platform for MTT Grinders. Sign in with Google to sync your Bankroll, Sessions, and Analytics across all devices.",
@@ -60,8 +62,9 @@
     "cancel": "Cancel",
     "syncBtn": "Sync Balances",
     "syncing": "Syncing...",
-    "syncedToast": "Synced {count} poker room balance(s)!",
-    "syncErrorToast": "Failed to sync room balances. Please try again."
+    "syncedToast": "Synced {count} account balance(s)!",
+    "syncErrorToast": "Failed to sync room balances. Please try again.",
+    "otherAccountsSection": "Wallets, Banks & Other Accounts"
   },
   "dashboard": {
     "welcome": "Welcome back",
@@ -158,6 +161,7 @@
     "externalDepositsKpi": "External Deposits",
     "realLifeCashoutsKpi": "Withdrawals / Cashouts",
     "netGamingProfitKpi": "Synced Session Net",
+    "netAdjustmentsKpi": "Quick Sync / Adj.",
     "loadMore": "Load More",
     "remaining": "remaining",
     "addDepositTitle": "Record Deposit",
@@ -279,7 +283,9 @@
     "loggedToast": "Session logged!",
     "removedToast": "Session removed & linked bankroll balances restored",
     "errorSaveToast": "Could not save session. Please retry.",
-    "errorDeleteToast": "Could not delete session. Please retry."
+    "errorDeleteToast": "Could not delete session. Please retry.",
+    "zeroCashesAmountErr": "Total cashes cannot exceed 0 when ITM cashes is 0.",
+    "cashesNeedAmountErr": "Enter total cashes won when ITM cashes is greater than 0."
   },
   "analytics": {
     "title": "Analytics",
@@ -367,7 +373,12 @@
     "copiedPostToast": "Post summary copied to clipboard!",
     "copyErrorToast": "Could not copy to clipboard.",
     "postErrorToast": "Failed to publish post. Please try again.",
-    "commentErrorToast": "Failed to post comment. Please try again."
+    "commentErrorToast": "Failed to post comment. Please try again.",
+    "postPublishedToast": "Post published!",
+    "noRankingsYet": "No active rankings yet",
+    "copyPostSummaryTitle": "Copy post summary",
+    "targetLabel": "Target:",
+    "deleteCommentTitle": "Delete comment"
   },
   "profile": {
     "title": "Profile",
@@ -404,22 +415,20 @@
     "stakesLabel": "Preferred Stakes",
     "platformsLabel": "Active Rooms",
     "publicStatsTitle": "Public Statistics",
-    "allStatsPrivate": "This grinder keeps their statistics private (or is currently in Demo Mode)."
-  },
-  "leaderboard": {
-    "title": "Leaderboard",
-    "monthlyProfit": "Monthly Profit",
-    "roiKings": "ROI Kings",
-    "volumeGrinders": "Volume Grinders",
-    "longestStreak": "Longest Streak",
-    "biggestScore": "Biggest Score",
-    "thisWeek": "This Week",
-    "thisMonth": "This Month",
-    "allTime": "All Time",
-    "rank": "Rank",
-    "player": "Player",
-    "value": "Value",
-    "minTournaments": "Min. {min} tournaments"
+    "allStatsPrivate": "This grinder keeps their statistics private (or is currently in Demo Mode).",
+    "anyStakes": "Any",
+    "globalCountry": "Global",
+    "noSessionsYet": "No sessions logged yet.",
+    "searchingPlayers": "Searching...",
+    "mttsUnit": "MTTs",
+    "volumeCardLabel": "MTT Volume",
+    "sessionsCountLabel": "sessions",
+    "shareGamePrefix": "Game",
+    "shareStakesPrefix": "Stakes",
+    "shareCountryPrefix": "Country",
+    "shareProfitPrefix": "Profit",
+    "shareVolumePrefix": "Volume",
+    "shareTrophiesPrefix": "Trophies"
   },
   "goals": {
     "title": "Goals & Trophies",
@@ -467,7 +476,32 @@
     "roiSampleNote": "Requires ≥10 MTTs in period to validate ROI%",
     "goalSavedToast": "Goal created!",
     "goalUpdatedToast": "Goal updated!",
-    "goalDeletedToast": "Goal removed."
+    "goalDeletedToast": "Goal removed.",
+    "titlePlaceholder": "Play 200 MTTs this month",
+    "templates": {
+      "vol_100": { "title": "Grinder: 100 MTT", "description": "Play 100 multi-table tournaments this month" },
+      "vol_500": { "title": "Volume Beast: 500 MTT", "description": "High-volume monthly tournament target" },
+      "prof_500": { "title": "Milestone: +500 Profit", "description": "Reach +500 net tournament profit in period" },
+      "prof_2000": { "title": "Crusher: +2,000 Profit", "description": "Hit the +2,000 net profit milestone" },
+      "br_5000": { "title": "Roll Builder: 5,000 Bankroll", "description": "Grow your playable poker bankroll to 5,000" },
+      "roi_20": { "title": "Solid ROI: 20%", "description": "Maintain ≥20% ROI over at least 10 MTTs" },
+      "roi_35": { "title": "Elite ROI: 35%", "description": "Sustain ≥35% ROI over at least 10 MTTs" },
+      "time_50": { "title": "Table Time: 50h", "description": "Put in 50 hours of focused table grind" }
+    },
+    "achievementList": {
+      "first_win": { "name": "First Blood", "description": "Close your first profitable MTT session" },
+      "mtt_100": { "name": "Warming Up", "description": "Play 100 multi-table tournaments" },
+      "mtt_500": { "name": "Volume Grinder", "description": "Put in 500 multi-table tournaments" },
+      "mtt_1000": { "name": "Iron Multi-Tabler", "description": "Reach 1,000 lifetime MTTs tracked" },
+      "profit_1k": { "name": "1K Club", "description": "Reach 1,000 in net tournament profit" },
+      "profit_5k": { "name": "5K Crusher", "description": "Reach 5,000 in net tournament profit" },
+      "profit_10k": { "name": "High Roller", "description": "Cross 10,000 in net tournament profit" },
+      "hours_25": { "name": "Dedicated", "description": "Log 25 hours of table time" },
+      "grinder": { "name": "The Grinder", "description": "Log 100 hours of table time" },
+      "streak_3": { "name": "Hot Streak", "description": "Finish 3 consecutive sessions in profit" },
+      "streak_5": { "name": "Unstoppable Heater", "description": "Finish 5 consecutive sessions in profit" },
+      "roi_king": { "name": "ROI King", "description": "Maintain >25% ROI over at least 50 MTTs" }
+    }
   },
   "settings": {
     "title": "Settings",
@@ -551,7 +585,17 @@
     "unsavedChanges": "You have unsaved changes.",
     "saveChangesBtn": "Save Changes",
     "savedToast": "Settings saved & synced!",
-    "saveErrorToast": "Could not save changes. Username may already be taken."
+    "saveErrorToast": "Could not save changes. Username may already be taken.",
+    "savingBtn": "Saving...",
+    "countryPlaceholder": "e.g. Italy, UK, Malta, Brazil",
+    "usernamePlaceholder": "username",
+    "gameTypeMtt": "MTT (Tournaments)",
+    "gameTypeCashSoon": "Cash Game (Coming Soon)",
+    "gameTypeSngSoon": "Sit & Go (Coming Soon)",
+    "gameTypeSpinSoon": "Spin & Go (Coming Soon)",
+    "deleteSuccessToast": "Account deleted successfully.",
+    "deleteServerErr": "Failed to delete account on server",
+    "deleteErrorToast": "An error occurred while deleting your account. Please try again."
   },
   "cookies": {
     "title": "Privacy & Essential Cookies",
@@ -613,6 +657,7 @@
     "avgBuyIn": "Average Buy-In (ABI): Total Buy-ins divided by Total Tournaments played.",
     "hourlyRate": "Net profit earned per hour of table time.",
     "winRate": "Percentage of sessions finished in net profit.",
-    "biggestWin": "Your largest net profit in a single session."
+    "biggestWin": "Your largest net profit in a single session.",
+    "currentStreak": "Current consecutive winning (+) or losing (-) sessions."
   }
 }

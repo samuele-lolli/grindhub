@@ -1,8 +1,10 @@
 import type { NextConfig } from "next";
 
+const isDev = process.env.NODE_ENV !== 'production';
+
 const cspHeader = `
   default-src 'self';
-  script-src 'self' 'unsafe-eval' 'unsafe-inline';
+  script-src 'self' ${isDev ? "'unsafe-eval' " : ''}'unsafe-inline';
   style-src 'self' 'unsafe-inline';
   img-src 'self' blob: data: https://api.dicebear.com https://lh3.googleusercontent.com https://*.supabase.co https://www.gstatic.com;
   font-src 'self' data: https://fonts.gstatic.com;

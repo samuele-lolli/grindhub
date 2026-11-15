@@ -4,7 +4,7 @@
 // ============================================================
 
 import { create } from 'zustand';
-import type { BankrollAccount, BankrollTransaction } from '@/types';
+import type { BankrollAccount, BankrollTransaction, Currency } from '@/types';
 import { bankrollService } from '@/lib/services/bankroll-service';
 import { useProfileStore } from './profile-store';
 import { useGoalsStore } from './goals-store';
@@ -17,11 +17,31 @@ interface BankrollState {
 interface BankrollActions {
   addAccount: (account: Omit<BankrollAccount, 'id' | 'createdAt' | 'updatedAt'>) => Promise<void>;
   deleteAccount: (id: string) => Promise<void>;
+  updateAllAccountsCurrency: (currency: Currency) => Promise<void>;
 
-  addTransaction: (transaction: Omit<BankrollTransaction, 'id' | 'createdAt'>) => Promise<void>;
-  deleteTransaction: (id: string) => Promise<void>;
+  addTransaction: (
+    transaction: Omit<BankrollTransaction, 'id' | 'createdAt'>,
+    options?: { skipGoalsEval?: boolean }
+  ) => Promise<void>;
+  deleteTransaction: (id: string, options?: { skipGoalsEval?: boolean }) => Promise<void>;
+  deleteTransactionsBySession: (
+    sessionId: string,
+    options?: { skipGoalsEval?: boolean }
+  ) => Promise<void>;
+  syncSessionTransactions: (
+    sessionId: string,
+    items: { accountId: string; amount: number; date: string; notes: string }[],
+    replaceExisting: boolean,
+    options?: { skipGoalsEval?: boolean }
+  ) => Promise<void>;
 
-  transferFunds: (fromAccountId: string, toAccountId: string, amount: number, notes?: string) => Promise<void>;
+  transferFunds: (
+    fromAccountId: string,
+    toAccountId: string,
+    amount: number,
+    notes?: string,
+    date?: string
+  ) => Promise<void>;
 
   getTotalBankroll: (excludeRealLife?: boolean) => number;
   getAccountBalance: (id: string) => number;
@@ -91,10 +111,25 @@ export const useBankrollStore = create<BankrollStore>()((set, get) => ({
     }
   },
 
+  updateAllAccountsCurrency: async (currency) => {
+    const userId = useProfileStore.getState().profile?.id;
+    if (!userId) return;
+    try {
+      await bankrollService.updateAccountsCurrency(userId, currency);
+      const nowIso = new Date().toISOString();
+      set((state) => ({
+        accounts: state.accounts.map((a) => ({ ...a, currency, updatedAt: nowIso })),
+      }));
+    } catch (error) {
+      console.error('Failed to sync account currencies:', error);
+      throw error;
+    }
+  },
+
   /**
    * Atomically records a transaction and updates the account balance in PostgreSQL.
    */
-  addTransaction: async (tx) => {
+  addTransaction: async (tx, options) => {
     const userId = useProfileStore.getState().profile?.id;
     if (!userId) throw new Error('User not authenticated');
 
@@ -110,7 +145,9 @@ export const useBankrollStore = create<BankrollStore>()((set, get) => ({
         ),
       }));
 
-      useGoalsStore.getState().evaluateActiveGoals().catch(console.error);
+      if (!options?.skipGoalsEval) {
+        useGoalsStore.getState().evaluateActiveGoals().catch(console.error);
+      }
     } catch (error) {
       console.error('Failed to add transaction:', error);
       throw error;
@@ -121,7 +158,7 @@ export const useBankrollStore = create<BankrollStore>()((set, get) => ({
    * Deletes a transaction (or both legs of a `[tid:<uuid>]` transfer pair) and
    * reconciles all account balances from the PostgreSQL ledger.
    */
-  deleteTransaction: async (id) => {
+  deleteTransaction: async (id, options) => {
     const userId = useProfileStore.getState().profile?.id;
     if (!userId) throw new Error('User not authenticated');
 
@@ -147,9 +184,80 @@ export const useBankrollStore = create<BankrollStore>()((set, get) => ({
         ),
       }));
 
-      useGoalsStore.getState().evaluateActiveGoals().catch(console.error);
+      if (!options?.skipGoalsEval) {
+        useGoalsStore.getState().evaluateActiveGoals().catch(console.error);
+      }
     } catch (error) {
       console.error('Failed to delete transaction:', error);
+      throw error;
+    }
+  },
+
+  deleteTransactionsBySession: async (sessionId, options) => {
+    const userId = useProfileStore.getState().profile?.id;
+    if (!userId) throw new Error('User not authenticated');
+
+    try {
+      const { deletedIds, reconciledBalances } = await bankrollService.deleteTransactionsBySession(
+        userId,
+        sessionId
+      );
+
+      if (deletedIds.length > 0) {
+        const deletedSet = new Set(deletedIds);
+        const balanceMap = new Map(reconciledBalances.map((r) => [r.id, r.balance]));
+        const nowIso = new Date().toISOString();
+
+        set((state) => ({
+          transactions: state.transactions.filter((t) => !deletedSet.has(t.id)),
+          accounts: state.accounts.map((a) =>
+            balanceMap.has(a.id)
+              ? { ...a, balance: balanceMap.get(a.id)!, updatedAt: nowIso }
+              : a
+          ),
+        }));
+      }
+
+      if (!options?.skipGoalsEval) {
+        useGoalsStore.getState().evaluateActiveGoals().catch(console.error);
+      }
+    } catch (error) {
+      console.error('Failed to delete session transactions:', error);
+      throw error;
+    }
+  },
+
+  syncSessionTransactions: async (sessionId, items, replaceExisting, options) => {
+    const userId = useProfileStore.getState().profile?.id;
+    if (!userId) throw new Error('User not authenticated');
+
+    try {
+      const { deletedIds, inserted, reconciledBalances } =
+        await bankrollService.syncSessionTransactions(userId, sessionId, items, replaceExisting);
+
+      if (deletedIds.length > 0 || inserted.length > 0) {
+        const deletedSet = new Set(deletedIds);
+        const balanceMap = new Map(reconciledBalances.map((r) => [r.id, r.balance]));
+        const nowIso = new Date().toISOString();
+
+        set((state) => ({
+          transactions: sortTransactionsDesc([
+            ...inserted,
+            ...state.transactions.filter((t) => !deletedSet.has(t.id)),
+          ]),
+          accounts: state.accounts.map((a) =>
+            balanceMap.has(a.id)
+              ? { ...a, balance: balanceMap.get(a.id)!, updatedAt: nowIso }
+              : a
+          ),
+        }));
+      }
+
+      if (!options?.skipGoalsEval) {
+        useGoalsStore.getState().evaluateActiveGoals().catch(console.error);
+      }
+    } catch (error) {
+      console.error('Failed to sync session transactions:', error);
       throw error;
     }
   },
@@ -158,13 +266,13 @@ export const useBankrollStore = create<BankrollStore>()((set, get) => ({
    * Atomically transfers funds between two accounts via `record_bankroll_transfer` RPC
    * (`type = 'transfer'`, linked via `[tid:<uuid>]`).
    */
-  transferFunds: async (fromAccountId, toAccountId, amount, notes = 'Transfer') => {
+  transferFunds: async (fromAccountId, toAccountId, amount, notes = 'Transfer', date) => {
     const userId = useProfileStore.getState().profile?.id;
     if (!userId) throw new Error('User not authenticated');
 
     try {
-      const date = new Date().toISOString();
-      const res = await bankrollService.createTransfer(fromAccountId, toAccountId, amount, date, notes);
+      const txDate = date || new Date().toISOString();
+      const res = await bankrollService.createTransfer(fromAccountId, toAccountId, amount, txDate, notes);
       const nowIso = new Date().toISOString();
 
       set((state) => ({

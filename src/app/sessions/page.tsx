@@ -300,10 +300,30 @@ export default function SessionsPage() {
 
     const totCashes = parseFloat(form.totalCashes);
     if (isNaN(totCashes) || totCashes < 0) errors.totalCashes = t.sessions.invalidErr;
+    else if (!isNaN(cashes)) {
+      if (cashes === 0 && totCashes > 0) errors.totalCashes = t.sessions.zeroCashesAmountErr;
+      else if (cashes > 0 && totCashes <= 0) errors.totalCashes = t.sessions.cashesNeedAmountErr;
+    }
+
+    if (syncToBankroll && form.platforms.length > 1 && Math.abs(splitDiscrepancy) > 0.01) {
+      errors.platformSplits = formatMessage('sessions.roomSplitsMismatch', {
+        split: formatCurrency(splitSum, settings.currency, true),
+        profit: formatCurrency(livePreview.profit, settings.currency, true),
+      });
+    }
 
     setFormErrors(errors);
     return Object.keys(errors).length === 0;
-  }, [form, t.sessions]);
+  }, [
+    form,
+    syncToBankroll,
+    splitDiscrepancy,
+    splitSum,
+    livePreview.profit,
+    settings.currency,
+    t.sessions,
+    formatMessage,
+  ]);
 
   const openAddModal = useCallback(() => {
     setEditingSessionId(null);
@@ -1353,6 +1373,9 @@ export default function SessionsPage() {
                                       ...prev,
                                       [plat]: e.target.value,
                                     }));
+                                    if (formErrors.platformSplits) {
+                                      setFormErrors((prev) => ({ ...prev, platformSplits: '' }));
+                                    }
                                   }}
                                   placeholder="0.00"
                                 />
@@ -1409,11 +1432,16 @@ export default function SessionsPage() {
                                   cursor: 'pointer',
                                 }}
                               >
-                                {t.sessions.assignRemainder} (
-                                {formatCurrency(splitDiscrepancy, settings.currency, true)})
+                                <span style={{ color: 'var(--accent-gold)' }}>
+                                  {t.sessions.assignRemainder} (
+                                  {formatCurrency(splitDiscrepancy, settings.currency, true)})
+                                </span>
                               </button>
                             )}
                           </div>
+                        )}
+                        {formErrors.platformSplits && (
+                          <span className={styles.fieldError}>{formErrors.platformSplits}</span>
                         )}
                       </div>
                     )}

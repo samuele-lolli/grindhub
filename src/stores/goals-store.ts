@@ -238,6 +238,8 @@ export const useGoalsStore = create<GoalsStore>()((set, get) => ({
         newStatus = 'completed';
         completedAt = new Date().toISOString();
       }
+    } else if (goal.status === 'completed') {
+      newStatus = 'completed';
     } else if (isPastDeadline) {
       newStatus = 'failed';
       completedAt = undefined;
@@ -267,12 +269,15 @@ export const useGoalsStore = create<GoalsStore>()((set, get) => ({
       if (newStatus === 'completed' && goal.status !== 'completed') {
         const profile = useProfileStore.getState().profile;
         if (profile && profile.privacy?.autoShareGoals && profile.demoStatus !== 'active') {
+          const isItalian = profile.preferences?.locale === 'it';
           await useSocialStore
             .getState()
             .addPost({
               authorId: profile.id,
               type: 'goal_completed',
-              content: `🎯 I just crushed my goal: "${goal.title}"! Hard work pays off.`,
+              content: isItalian
+                ? `🎯 Ho appena completato il mio obiettivo: "${goal.title}"! Il lavoro paga sempre.`
+                : `🎯 I just crushed my goal: "${goal.title}"! Hard work pays off.`,
               data: { goalId: goal.id, goalTitle: goal.title, target: goal.targetValue },
               isPublic: true,
             })
@@ -292,7 +297,7 @@ export const useGoalsStore = create<GoalsStore>()((set, get) => ({
   evaluateActiveGoals: async (sessionsOverride?: Session[]) => {
     try {
       const { goals, updateProgress } = get();
-      const evaluableGoals = goals.filter((g) => g.status !== 'paused');
+      const evaluableGoals = goals.filter((g) => g.status !== 'paused' && g.status !== 'completed');
       if (evaluableGoals.length === 0) return;
 
       let allSessions = sessionsOverride;
@@ -355,8 +360,10 @@ export const useGoalsStore = create<GoalsStore>()((set, get) => ({
 
   checkAchievements: (stats: PlayerStats, playableBankroll = 0) => {
     const { achievements } = get();
-    const newAchievements = [...achievements];
-    let newlyUnlocked = false;
+    const existingById = new Map(achievements.map((a) => [a.id, a]));
+    const nextAchievements: Achievement[] = [];
+    const newlyUnlockedDefs: AchievementDefinition[] = [];
+    const nowIso = new Date().toISOString();
 
     for (const def of ACHIEVEMENT_DEFINITIONS) {
       const currentVal = def.getValue(stats, playableBankroll);
@@ -365,41 +372,52 @@ export const useGoalsStore = create<GoalsStore>()((set, get) => ({
           ? stats.totalTournaments >= 50 && stats.roi >= 25
           : currentVal >= def.target;
 
-      if (isUnlocked && !newAchievements.some((a) => a.id === def.id)) {
-        newAchievements.push({ id: def.id, unlockedAt: new Date().toISOString() });
-        newlyUnlocked = true;
+      if (isUnlocked) {
+        const prev = existingById.get(def.id);
+        if (prev) {
+          nextAchievements.push(prev);
+        } else {
+          nextAchievements.push({ id: def.id, unlockedAt: nowIso });
+          newlyUnlockedDefs.push(def);
+        }
       }
     }
 
-    if (newlyUnlocked) {
-      set({ achievements: newAchievements });
+    const changed =
+      nextAchievements.length !== achievements.length ||
+      nextAchievements.some((a, idx) => a.id !== achievements[idx]?.id);
+
+    if (changed) {
+      set({ achievements: nextAchievements });
 
       const profile = useProfileStore.getState().profile;
       if (profile) {
-        const achievementIds = newAchievements.map((a) => a.id);
+        const achievementIds = nextAchievements.map((a) => a.id);
         useProfileStore
           .getState()
           .updateProfile(profile.id, { achievements: achievementIds })
           .catch(console.error);
       }
 
-      if (profile && profile.privacy?.autoShareGoals && profile.demoStatus !== 'active') {
-        const newlyUnlockedDefs = newAchievements.filter(
-          (na) => !achievements.find((oa) => oa.id === na.id)
-        );
-        newlyUnlockedDefs.forEach((na) => {
-          const def = ACHIEVEMENT_DEFINITIONS.find((d) => d.id === na.id);
-          if (def) {
-            useSocialStore
-              .getState()
-              .addPost({
-                authorId: profile.id,
-                type: 'milestone',
-                content: `🏆 I just unlocked the "${def.name}" achievement! ${def.description}.`,
-                isPublic: true,
-              })
-              .catch(console.error);
-          }
+      if (
+        newlyUnlockedDefs.length > 0 &&
+        profile &&
+        profile.privacy?.autoShareGoals &&
+        profile.demoStatus !== 'active'
+      ) {
+        const isItalian = profile.preferences?.locale === 'it';
+        newlyUnlockedDefs.forEach((def) => {
+          useSocialStore
+            .getState()
+            .addPost({
+              authorId: profile.id,
+              type: 'milestone',
+              content: isItalian
+                ? `🏆 Ho appena sbloccato il badge "${def.name}"! ${def.description}.`
+                : `🏆 I just unlocked the "${def.name}" achievement! ${def.description}.`,
+              isPublic: true,
+            })
+            .catch(console.error);
         });
       }
     }

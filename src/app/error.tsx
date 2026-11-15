@@ -3,13 +3,16 @@
 import React, { useEffect } from 'react';
 import Link from 'next/link';
 import { RefreshCw, Home, AlertOctagon } from 'lucide-react';
+import { useI18n } from '@/i18n';
 
 interface ErrorProps {
-  error: unknown;
-  retry: () => void;
+  error: Error & { digest?: string };
+  reset: () => void;
 }
 
-export default function ErrorPage({ error, retry }: ErrorProps) {
+export default function ErrorPage({ error, reset }: ErrorProps) {
+  const { t } = useI18n();
+
   useEffect(() => {
     console.error('GrindHub App Error Boundary caught:', error);
   }, [error]);
@@ -64,7 +67,7 @@ export default function ErrorPage({ error, retry }: ErrorProps) {
             marginBottom: '10px',
           }}
         >
-          Unexpected Table Disconnect
+          {t.errors.runtimeErrorTitle}
         </h1>
 
         <p
@@ -75,7 +78,7 @@ export default function ErrorPage({ error, retry }: ErrorProps) {
             marginBottom: '20px',
           }}
         >
-          Something unexpected happened while rendering this view. Don&apos;t worry — your bankroll ledger and session records are securely preserved in the database.
+          {t.errors.runtimeErrorDesc}
         </p>
 
         {process.env.NODE_ENV !== 'production' && (
@@ -108,7 +111,7 @@ export default function ErrorPage({ error, retry }: ErrorProps) {
         >
           <button
             type="button"
-            onClick={() => retry()}
+            onClick={() => reset()}
             style={{
               display: 'inline-flex',
               alignItems: 'center',
@@ -125,7 +128,7 @@ export default function ErrorPage({ error, retry }: ErrorProps) {
             }}
           >
             <RefreshCw size={15} />
-            Reload View
+            {t.errors.tryAgain}
           </button>
 
           <Link
@@ -146,7 +149,7 @@ export default function ErrorPage({ error, retry }: ErrorProps) {
             }}
           >
             <Home size={15} />
-            Dashboard
+            {t.nav.dashboard}
           </Link>
         </div>
       </div>

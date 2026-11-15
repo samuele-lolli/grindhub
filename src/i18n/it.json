@@ -16,7 +16,9 @@
     "logout": "Esci",
     "menu": "Menu",
     "privacy": "Privacy",
-    "terms": "Termini"
+    "terms": "Termini",
+    "userFallback": "Utente",
+    "guestTag": "ospite"
   },
   "login": {
     "subtitle": "La piattaforma HUD & Bankroll definitiva per grinder MTT. Accedi con Google per sincronizzare Bankroll, Sessioni e Analisi su tutti i tuoi dispositivi.",
@@ -60,8 +62,9 @@
     "cancel": "Annulla",
     "syncBtn": "Sincronizza Saldi",
     "syncing": "Sincronizzazione...",
-    "syncedToast": "{count} saldo/i poker room sincronizzato/i!",
-    "syncErrorToast": "Errore durante la sincronizzazione dei saldi. Riprova."
+    "syncedToast": "{count} saldo/i account sincronizzato/i!",
+    "syncErrorToast": "Errore durante la sincronizzazione dei saldi. Riprova.",
+    "otherAccountsSection": "Wallet, Conti & Altri Account"
   },
   "dashboard": {
     "welcome": "Bentornato",
@@ -158,6 +161,7 @@
     "externalDepositsKpi": "Depositi Esterni",
     "realLifeCashoutsKpi": "Prelievi / Cashout",
     "netGamingProfitKpi": "Netto Sessioni Sincr.",
+    "netAdjustmentsKpi": "Rettifiche / Sync",
     "loadMore": "Carica Altre",
     "remaining": "rimanenti",
     "addDepositTitle": "Registra Deposito",
@@ -279,7 +283,9 @@
     "loggedToast": "Sessione registrata!",
     "removedToast": "Sessione eliminata e saldi bankroll ripristinati",
     "errorSaveToast": "Impossibile salvare la sessione. Riprova.",
-    "errorDeleteToast": "Impossibile eliminare la sessione. Riprova."
+    "errorDeleteToast": "Impossibile eliminare la sessione. Riprova.",
+    "zeroCashesAmountErr": "Le vincite totali non possono superare 0 se gli ITM sono 0.",
+    "cashesNeedAmountErr": "Inserisci l'importo vinto quando registri almeno 1 ITM."
   },
   "analytics": {
     "title": "Analisi",
@@ -367,7 +373,12 @@
     "copiedPostToast": "Riepilogo post copiato negli appunti!",
     "copyErrorToast": "Impossibile copiare negli appunti.",
     "postErrorToast": "Errore nella pubblicazione del post. Riprova.",
-    "commentErrorToast": "Errore nell'invio del commento. Riprova."
+    "commentErrorToast": "Errore nell'invio del commento. Riprova.",
+    "postPublishedToast": "Post pubblicato!",
+    "noRankingsYet": "Nessuna classifica attiva al momento",
+    "copyPostSummaryTitle": "Copia riepilogo post",
+    "targetLabel": "Obiettivo:",
+    "deleteCommentTitle": "Elimina commento"
   },
   "profile": {
     "title": "Profilo",
@@ -404,22 +415,20 @@
     "stakesLabel": "Stakes Preferiti",
     "platformsLabel": "Room Attive",
     "publicStatsTitle": "Statistiche Pubbliche",
-    "allStatsPrivate": "Questo grinder mantiene private le proprie statistiche (oppure è in Modalità Demo)."
-  },
-  "leaderboard": {
-    "title": "Classifica",
-    "monthlyProfit": "Profitto Mensile",
-    "roiKings": "Re del ROI",
-    "volumeGrinders": "Grinder di Volume",
-    "longestStreak": "Serie più Lunga",
-    "biggestScore": "Vincita Record",
-    "thisWeek": "Questa Settimana",
-    "thisMonth": "Questo Mese",
-    "allTime": "Sempre",
-    "rank": "Posizione",
-    "player": "Giocatore",
-    "value": "Valore",
-    "minTournaments": "Min. {min} tornei"
+    "allStatsPrivate": "Questo grinder mantiene private le proprie statistiche (oppure è in Modalità Demo).",
+    "anyStakes": "Qualsiasi",
+    "globalCountry": "Globale",
+    "noSessionsYet": "Nessuna sessione registrata.",
+    "searchingPlayers": "Ricerca in corso...",
+    "mttsUnit": "MTT",
+    "volumeCardLabel": "Volume MTT",
+    "sessionsCountLabel": "sessioni",
+    "shareGamePrefix": "Gioco",
+    "shareStakesPrefix": "Stake",
+    "shareCountryPrefix": "Paese",
+    "shareProfitPrefix": "Profitto",
+    "shareVolumePrefix": "Volume",
+    "shareTrophiesPrefix": "Trofei"
   },
   "goals": {
     "title": "Obiettivi & Trofei",
@@ -467,7 +476,32 @@
     "roiSampleNote": "Richiede ≥10 MTT nel periodo per convalidare il ROI%",
     "goalSavedToast": "Obiettivo creato!",
     "goalUpdatedToast": "Obiettivo aggiornato!",
-    "goalDeletedToast": "Obiettivo rimosso."
+    "goalDeletedToast": "Obiettivo rimosso.",
+    "titlePlaceholder": "Gioca 200 MTT questo mese",
+    "templates": {
+      "vol_100": { "title": "Grinder: 100 MTT", "description": "Gioca 100 tornei multi-table questo mese" },
+      "vol_500": { "title": "Volume Beast: 500 MTT", "description": "Obiettivo mensile ad alto volume" },
+      "prof_500": { "title": "Traguardo: +500 Profitto", "description": "Raggiungi +500 di profitto netto nel periodo" },
+      "prof_2000": { "title": "Crusher: +2.000 Profitto", "description": "Raggiungi il traguardo di +2.000 netti" },
+      "br_5000": { "title": "Roll Builder: 5.000 Bankroll", "description": "Fai crescere il bankroll giocabile a 5.000" },
+      "roi_20": { "title": "ROI Solido: 20%", "description": "Mantieni un ROI ≥20% su almeno 10 MTT" },
+      "roi_35": { "title": "ROI d'Élite: 35%", "description": "Mantieni un ROI ≥35% su almeno 10 MTT" },
+      "time_50": { "title": "Ore al Tavolo: 50h", "description": "Accumula 50 ore di grind concentrato" }
+    },
+    "achievementList": {
+      "first_win": { "name": "Primo Sangue", "description": "Chiudi la tua prima sessione MTT in profitto" },
+      "mtt_100": { "name": "Riscaldamento", "description": "Gioca 100 tornei multi-table" },
+      "mtt_500": { "name": "Grinder di Volume", "description": "Gioca 500 tornei multi-table" },
+      "mtt_1000": { "name": "Multi-Tabler d'Acciaio", "description": "Raggiungi 1.000 MTT tracciati" },
+      "profit_1k": { "name": "Club 1K", "description": "Raggiungi 1.000 di profitto netto" },
+      "profit_5k": { "name": "Crusher 5K", "description": "Raggiungi 5.000 di profitto netto" },
+      "profit_10k": { "name": "High Roller", "description": "Supera 10.000 di profitto netto" },
+      "hours_25": { "name": "Costante", "description": "Registra 25 ore ai tavoli" },
+      "grinder": { "name": "Il Grinder", "description": "Registra 100 ore ai tavoli" },
+      "streak_3": { "name": "Serie Calda", "description": "Chiudi 3 sessioni consecutive in profitto" },
+      "streak_5": { "name": "Heater Inarrestabile", "description": "Chiudi 5 sessioni consecutive in profitto" },
+      "roi_king": { "name": "Re del ROI", "description": "Mantieni un ROI >25% su almeno 50 MTT" }
+    }
   },
   "settings": {
     "title": "Impostazioni",
@@ -551,7 +585,17 @@
     "unsavedChanges": "Hai modifiche non salvate.",
     "saveChangesBtn": "Salva Modifiche",
     "savedToast": "Impostazioni salvate e sincronizzate!",
-    "saveErrorToast": "Impossibile salvare le modifiche. Lo username potrebbe essere già in uso."
+    "saveErrorToast": "Impossibile salvare le modifiche. Lo username potrebbe essere già in uso.",
+    "savingBtn": "Salvataggio...",
+    "countryPlaceholder": "es. Italia, UK, Malta, Brasile",
+    "usernamePlaceholder": "username",
+    "gameTypeMtt": "MTT (Tornei)",
+    "gameTypeCashSoon": "Cash Game (Prossimamente)",
+    "gameTypeSngSoon": "Sit & Go (Prossimamente)",
+    "gameTypeSpinSoon": "Spin & Go (Prossimamente)",
+    "deleteSuccessToast": "Account eliminato definitivamente.",
+    "deleteServerErr": "Impossibile eliminare l'account sul server",
+    "deleteErrorToast": "Si è verificato un errore durante l'eliminazione dell'account. Riprova."
   },
   "cookies": {
     "title": "Privacy & Cookie Tecnici",
@@ -613,6 +657,7 @@
     "avgBuyIn": "Average Buy-In (ABI): Totale Buy-in diviso per il numero totale di tornei giocati.",
     "hourlyRate": "Profitto netto guadagnato per ogni ora di gioco effettiva.",
     "winRate": "Percentuale di sessioni chiuse in profitto netto.",
-    "biggestWin": "Il tuo miglior profitto netto in una singola sessione."
+    "biggestWin": "Il tuo miglior profitto netto in una singola sessione.",
+    "currentStreak": "Serie attuale di sessioni consecutive in profitto (+) o in perdita (-)."
   }
 }

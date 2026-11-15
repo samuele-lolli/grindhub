@@ -24,7 +24,7 @@ import styles from './page.module.css';
  * allows sharing formatted player cards, and enables searching and following other grinders.
  */
 export default function ProfilePage() {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const { toast } = useToast();
   const profile = useProfileStore(s => s.profile);
   const settings = useSettingsStore(s => s.settings);
@@ -61,21 +61,28 @@ export default function ProfilePage() {
       ...(profile?.achievements || []),
       ...achievements.filter(a => a.unlockedAt).map(a => a.id),
     ]);
-    return ACHIEVEMENT_DEFINITIONS.filter(d => unlockedIds.has(d.id));
-  }, [profile?.achievements, achievements]);
+    return ACHIEVEMENT_DEFINITIONS.filter(d => unlockedIds.has(d.id)).map(d => {
+      const loc = t.goals.achievementList[d.id as keyof typeof t.goals.achievementList];
+      return {
+        ...d,
+        name: loc?.name || d.name,
+        description: loc?.description || d.description,
+      };
+    });
+  }, [profile?.achievements, achievements, t]);
 
   const handleSharePlayerCard = useCallback(async () => {
     if (!profile) return;
     const lines: string[] = [
       `♠ ${profile.displayName} (@${profile.username}) — GrindHub Player Card`,
-      `Game: MTT · Stakes: ${profile.preferredStakes || 'Any'} · Country: ${profile.country || 'Global'}`,
+      `${t.profile.shareGamePrefix}: MTT · ${t.profile.shareStakesPrefix}: ${profile.preferredStakes || t.profile.anyStakes} · ${t.profile.shareCountryPrefix}: ${profile.country || t.profile.globalCountry}`,
     ];
-    if (profile.privacy.showProfit) lines.push(`Profit: ${formatCurrency(stats.totalProfit, currency, true)}`);
+    if (profile.privacy.showProfit) lines.push(`${t.profile.shareProfitPrefix}: ${formatCurrency(stats.totalProfit, currency, true)}`);
     if (profile.privacy.showROI) lines.push(`ROI: ${formatPercent(stats.roi)}`);
     if (profile.privacy.showITM) lines.push(`ITM: ${stats.itm.toFixed(1)}%`);
-    if (profile.privacy.showVolume) lines.push(`Volume: ${stats.totalTournaments} MTTs (${stats.totalSessions} sessions)`);
+    if (profile.privacy.showVolume) lines.push(`${t.profile.shareVolumePrefix}: ${stats.totalTournaments} ${t.profile.mttsUnit} (${stats.totalSessions} ${t.profile.sessionsCountLabel})`);
     if (unlockedTrophies.length > 0) {
-      lines.push(`Trophies (${unlockedTrophies.length}): ${unlockedTrophies.map(tr => tr.name).join(', ')}`);
+      lines.push(`${t.profile.shareTrophiesPrefix} (${unlockedTrophies.length}): ${unlockedTrophies.map(tr => tr.name).join(', ')}`);
     }
     try {
       await navigator.clipboard.writeText(lines.join('\n'));
@@ -141,39 +148,39 @@ export default function ProfilePage() {
       tooltip: t.tooltips?.itm || 'Percentage of MTTs finishing in the money.',
     },
     {
-      label: 'MTT Volume',
-      value: `${formatNumber(stats.totalTournaments)} MTTs (${stats.totalSessions}s)`,
+      label: t.profile.volumeCardLabel,
+      value: `${formatNumber(stats.totalTournaments)} ${t.profile.mttsUnit} (${stats.totalSessions}s)`,
       isPublic: profile.privacy?.showVolume ?? false,
       color: 'gold',
-      tooltip: 'Total tournaments and grind sessions logged.',
+      tooltip: t.tooltips.volume,
     },
     {
       label: t.analytics.avgBuyIn,
       value: formatCurrency(stats.avgBuyIn, currency),
       isPublic: profile.privacy?.showAvgBuyIn ?? false,
       color: 'blue',
-      tooltip: t.tooltips?.avgBuyIn || 'Average tournament entry stake.',
+      tooltip: t.tooltips.avgBuyIn,
     },
     {
       label: t.analytics.hourlyRate,
       value: formatCurrency(stats.hourlyRate, currency, true),
       isPublic: profile.privacy?.showHourlyRate ?? false,
       color: stats.hourlyRate >= 0 ? 'green' : 'red',
-      tooltip: t.tooltips?.hourlyRate || 'Net profit earned per hour of session play.',
+      tooltip: t.tooltips.hourlyRate,
     },
     {
       label: t.analytics.biggestWin,
       value: formatCurrency(stats.biggestWin, currency, true),
       isPublic: profile.privacy?.showBiggestWin ?? false,
       color: 'gold',
-      tooltip: 'Best single-session net profit.',
+      tooltip: t.tooltips.biggestWin,
     },
     {
       label: t.analytics.currentStreak,
       value: stats.currentStreak > 0 ? `+${stats.currentStreak}` : `${stats.currentStreak}`,
       isPublic: profile.privacy?.showCurrentStreak ?? false,
       color: stats.currentStreak >= 0 ? 'green' : 'red',
-      tooltip: 'Current consecutive winning (+) or losing (-) sessions.',
+      tooltip: t.tooltips.currentStreak,
     },
   ];
 
@@ -203,11 +210,11 @@ export default function ProfilePage() {
             <span className={styles.username}>@{profile.username}</span>
             {profile.bio && <p className={styles.bio}>{profile.bio}</p>}
             <div className={styles.metaRow}>
-              <span className={styles.meta}><MapPin size={14} /> {profile.country || 'Global'}</span>
-              <span className={styles.meta}><Calendar size={14} /> {t.profile.memberSince} {formatDate(profile.joinedAt)}</span>
+              <span className={styles.meta}><MapPin size={14} /> {profile.country || t.profile.globalCountry}</span>
+              <span className={styles.meta}><Calendar size={14} /> {t.profile.memberSince} {formatDate(profile.joinedAt, locale)}</span>
               <span className={styles.meta}><Gamepad2 size={14} /> {t.profile.mttPlayer}</span>
               <span className={styles.meta}><Star size={14} /> {profile.yearsPlaying} {t.profile.yearsPlaying}</span>
-              <span className={styles.meta}><BarChart3 size={14} /> {profile.preferredStakes || 'Any'}</span>
+              <span className={styles.meta}><BarChart3 size={14} /> {profile.preferredStakes || t.profile.anyStakes}</span>
             </div>
             {profile.platforms && profile.platforms.length > 0 && (
               <div className={styles.platformTags}>
@@ -310,7 +317,7 @@ export default function ProfilePage() {
           <h2 className="section-title">{t.profile.recentActivity}</h2>
           <div className={styles.activityList}>
             {recentSessions.length === 0 ? (
-              <p style={{ color: 'var(--text-muted)', fontSize: '13px', padding: '16px 0' }}>No sessions logged yet.</p>
+              <p style={{ color: 'var(--text-muted)', fontSize: '13px', padding: '16px 0' }}>{t.profile.noSessionsYet}</p>
             ) : (
               recentSessions.map((session, i) => {
                 const profit = getSessionProfit(session);
@@ -319,9 +326,9 @@ export default function ProfilePage() {
                     <div className={styles.activityDot} data-profit={profit >= 0 ? 'pos' : 'neg'} />
                     <div className={styles.activityInfo}>
                       <span className={styles.activityName}>
-                        {session.eventCount} MTTs · {session.cashesCount} ITM
+                        {session.eventCount} {t.profile.mttsUnit} · {session.cashesCount} ITM
                       </span>
-                      <span className={styles.activityMeta}>{formatDate(session.date)} · {formatDuration(session.duration)}</span>
+                      <span className={styles.activityMeta}>{formatDate(session.date, locale)} · {formatDuration(session.duration)}</span>
                     </div>
                     <span className={`${styles.activityProfit} ${profit >= 0 ? styles.pos : styles.neg}`}>
                       {formatCurrency(profit, currency, true)}
@@ -356,7 +363,7 @@ export default function ProfilePage() {
 
           <div className={styles.playerList}>
             {isSearching ? (
-              <div style={{ color: 'var(--text-muted)', fontSize: '13px', textAlign: 'center', padding: '16px 0' }}>Searching...</div>
+              <div style={{ color: 'var(--text-muted)', fontSize: '13px', textAlign: 'center', padding: '16px 0' }}>{t.profile.searchingPlayers}</div>
             ) : searchedPlayers.length === 0 ? (
               <div style={{ color: 'var(--text-muted)', fontSize: '13px', textAlign: 'center', padding: '16px 0' }}>
                 {t.profile.noPlayersFound}

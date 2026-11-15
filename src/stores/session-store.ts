@@ -73,20 +73,20 @@ export const useSessionStore = create<SessionStore>()((set, get) => ({
       const updatedSessions = sortSessionsDesc([newSession, ...get().sessions]);
       set({ sessions: updatedSessions });
 
-      // Sync session result to Bankroll accounts if requested
+      // Sync session result to Bankroll accounts in one batch if requested
       if (bankrollSync && bankrollSync.length > 0) {
-        const { addTransaction } = useBankrollStore.getState();
-        for (const item of bankrollSync) {
-          if (item.accountId && Math.abs(item.amount) > 0.001) {
-            await addTransaction({
-              accountId: item.accountId,
-              type: 'session_result',
-              amount: Math.round(item.amount * 100) / 100,
-              date: newSession.date,
-              notes: `MTT Session (${newSession.eventCount} events)`,
-              sessionId: newSession.id,
-            });
-          }
+        const items = bankrollSync
+          .filter((item) => item.accountId && Math.abs(item.amount) > 0.001)
+          .map((item) => ({
+            accountId: item.accountId,
+            amount: Math.round(item.amount * 100) / 100,
+            date: newSession.date,
+            notes: `MTT Session (${newSession.eventCount} events)`,
+          }));
+        if (items.length > 0) {
+          await useBankrollStore
+            .getState()
+            .syncSessionTransactions(newSession.id, items, false, { skipGoalsEval: true });
         }
       }
 
@@ -138,26 +138,20 @@ export const useSessionStore = create<SessionStore>()((set, get) => ({
       );
       set({ sessions: updatedSessions });
 
-      // If bankrollSync is passed, replace any previous linked transactions for this session
+      // If bankrollSync is passed, replace any previous linked transactions in one batch
       if (bankrollSync !== undefined) {
-        const { transactions, deleteTransaction, addTransaction } = useBankrollStore.getState();
-        const linkedTxs = transactions.filter((t) => t.sessionId === id);
-        for (const tx of linkedTxs) {
-          await deleteTransaction(tx.id);
-        }
         const targetSession = updatedSessions.find((s) => s.id === id);
-        for (const item of bankrollSync) {
-          if (item.accountId && Math.abs(item.amount) > 0.001) {
-            await addTransaction({
-              accountId: item.accountId,
-              type: 'session_result',
-              amount: Math.round(item.amount * 100) / 100,
-              date: targetSession?.date || new Date().toISOString(),
-              notes: `MTT Session (${targetSession?.eventCount || 0} events)`,
-              sessionId: id,
-            });
-          }
-        }
+        const items = bankrollSync
+          .filter((item) => item.accountId && Math.abs(item.amount) > 0.001)
+          .map((item) => ({
+            accountId: item.accountId,
+            amount: Math.round(item.amount * 100) / 100,
+            date: targetSession?.date || new Date().toISOString(),
+            notes: `MTT Session (${targetSession?.eventCount || 0} events)`,
+          }));
+        await useBankrollStore
+          .getState()
+          .syncSessionTransactions(id, items, true, { skipGoalsEval: true });
       }
 
       const playableBankroll = useBankrollStore.getState().getTotalBankroll(true);
@@ -175,12 +169,10 @@ export const useSessionStore = create<SessionStore>()((set, get) => ({
       const updatedSessions = get().sessions.filter((s) => s.id !== id);
       set({ sessions: updatedSessions });
 
-      // Automatically reverse any bankroll transactions linked to this session
-      const { transactions, deleteTransaction } = useBankrollStore.getState();
-      const linkedTxs = transactions.filter((t) => t.sessionId === id);
-      for (const tx of linkedTxs) {
-        await deleteTransaction(tx.id);
-      }
+      // Automatically reverse all bankroll transactions linked to this session in one batch
+      await useBankrollStore
+        .getState()
+        .deleteTransactionsBySession(id, { skipGoalsEval: true });
 
       const playableBankroll = useBankrollStore.getState().getTotalBankroll(true);
       await useGoalsStore.getState().evaluateActiveGoals(updatedSessions).catch(console.error);

@@ -3,14 +3,14 @@
 import React from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { LayoutDashboard, ListTodo, BarChart3, Users, User, Wallet, Target, Settings, LogOut, Menu, X } from 'lucide-react';
+import { LayoutDashboard, ListTodo, BarChart3, Users, User, Wallet, Target, Settings, LogOut, Menu, X, Shield, FileText } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { useI18n } from '@/i18n';
 import styles from './MobileNav.module.css';
 
 export function MobileNav() {
   const pathname = usePathname();
-  const { t, locale } = useI18n();
+  const { t } = useI18n();
   const [menuOpen, setMenuOpen] = React.useState(false);
 
   const tabs = [
@@ -51,8 +51,14 @@ export function MobileNav() {
               <Link href="/settings" className={styles.menuLink}>
                 <Settings size={20} /> <span>{t.nav.settings}</span>
               </Link>
+              <Link href="/privacy" className={styles.menuLink}>
+                <Shield size={20} /> <span>{t.nav.privacy}</span>
+              </Link>
+              <Link href="/terms" className={styles.menuLink}>
+                <FileText size={20} /> <span>{t.nav.terms}</span>
+              </Link>
               <button onClick={() => supabase.auth.signOut()} className={`${styles.menuLink} ${styles.logoutLink}`}>
-                <LogOut size={20} /> <span>{locale === 'it' ? 'Esci' : 'Log Out'}</span>
+                <LogOut size={20} /> <span>{t.nav.logout}</span>
               </button>
             </div>
           </div>

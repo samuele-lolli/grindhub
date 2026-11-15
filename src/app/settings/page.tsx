@@ -136,6 +136,9 @@ export default function SettingsPage() {
         if (localSettings.locale && localSettings.locale !== locale) {
           setLocale(localSettings.locale as Locale);
         }
+        if (localSettings.currency && localSettings.currency !== settings.currency) {
+          await useBankrollStore.getState().updateAllAccountsCurrency(localSettings.currency);
+        }
       }
 
       if (profileChanged || settingsChanged) {
@@ -195,8 +198,8 @@ export default function SettingsPage() {
       ['Date', 'Platforms', 'Duration_Min', 'Events_MTT', 'Cashes_ITM', 'Total_BuyIns', 'Total_Cashes', 'Net_Profit', 'ROI_Pct', 'Session_ABI', 'Notes'],
       rows
     );
-    toast.success('Sessions CSV downloaded!');
-  }, [sessions, toast]);
+    toast.success(t.settings.exportSuccess);
+  }, [sessions, toast, t.settings.exportSuccess]);
 
   const handleExportBankrollCsv = useCallback(() => {
     const accountMap = new Map(accounts.map(a => [a.id, a.name]));
@@ -215,8 +218,8 @@ export default function SettingsPage() {
       ['Date', 'Account', 'Transaction_Type', 'Amount', 'Session_ID', 'Paired_Transfer_ID', 'Notes'],
       rows
     );
-    toast.success('Bankroll Ledger CSV downloaded!');
-  }, [accounts, transactions, toast]);
+    toast.success(t.settings.exportSuccess);
+  }, [accounts, transactions, toast, t.settings.exportSuccess]);
 
   const handleExportFullJson = useCallback(() => {
     const payload = {
@@ -231,8 +234,8 @@ export default function SettingsPage() {
     };
 
     downloadJson(`grindhub-complete-backup-${format(new Date(), 'yyyy-MM-dd')}.json`, payload);
-    toast.success('Full account backup JSON downloaded!');
-  }, [profile, localSettings, sessions, accounts, transactions, goals, toast]);
+    toast.success(t.settings.exportSuccess);
+  }, [profile, localSettings, sessions, accounts, transactions, goals, toast, t.settings.exportSuccess]);
 
   // ── Account Deletion ──
   const expectedConfirmation = locale === 'it' ? 'ELIMINA' : 'DELETE';
@@ -254,18 +257,18 @@ export default function SettingsPage() {
       });
 
       if (!res.ok) {
-        throw new Error('Failed to delete account on server');
+        throw new Error(t.settings.deleteServerErr);
       }
 
       await supabase.auth.signOut();
       if (typeof window !== 'undefined') {
         window.localStorage.clear();
       }
-      toast.info('Account deleted successfully.');
+      toast.info(t.settings.deleteSuccessToast);
       router.push('/login');
     } catch (err) {
       console.error('Account deletion error:', err);
-      toast.error('An error occurred while deleting your account. Please try again.');
+      toast.error(t.settings.deleteErrorToast);
       setIsDeleting(false);
     }
   };
@@ -477,7 +480,7 @@ export default function SettingsPage() {
                       type="text"
                       value={localProfile.username || ''}
                       onChange={e => handleUsernameChange(e.target.value)}
-                      placeholder="username"
+                      placeholder={t.settings.usernamePlaceholder}
                     />
                     {usernameError ? (
                       <span style={{ fontSize: '11px', color: 'var(--accent-red)', marginTop: '4px' }}>
@@ -498,7 +501,7 @@ export default function SettingsPage() {
                       type="text"
                       value={localProfile.country || ''}
                       onChange={e => setLocalProfile(p => (p ? { ...p, country: e.target.value } : p))}
-                      placeholder="e.g. Italy, UK, Malta, Brazil"
+                      placeholder={t.settings.countryPlaceholder}
                     />
                   </div>
                 </div>
@@ -536,10 +539,10 @@ export default function SettingsPage() {
                       value={localProfile.primaryGameType || 'mtt'}
                       onChange={e => setLocalProfile(p => (p ? { ...p, primaryGameType: e.target.value as GameType } : p))}
                     >
-                      <option value="mtt">MTT (Tournaments)</option>
-                      <option value="cash" disabled>Cash Game (Coming Soon)</option>
-                      <option value="sng" disabled>Sit &amp; Go (Coming Soon)</option>
-                      <option value="spin" disabled>Spin &amp; Go (Coming Soon)</option>
+                      <option value="mtt">{t.settings.gameTypeMtt}</option>
+                      <option value="cash" disabled>{t.settings.gameTypeCashSoon}</option>
+                      <option value="sng" disabled>{t.settings.gameTypeSngSoon}</option>
+                      <option value="spin" disabled>{t.settings.gameTypeSpinSoon}</option>
                     </select>
                   </div>
                 </div>
@@ -551,10 +554,17 @@ export default function SettingsPage() {
                       value={localProfile.preferredStakes || 'Low'}
                       onChange={e => setLocalProfile(p => (p ? { ...p, preferredStakes: e.target.value } : p))}
                     >
-                      <option value="Micro">Micro (&lt; €5)</option>
-                      <option value="Low">Low (€5 - €20)</option>
-                      <option value="Mid">Mid (€20 - €100)</option>
-                      <option value="High">High (€100+)</option>
+                      {(() => {
+                        const sym = localSettings.currency === 'USD' ? '$' : localSettings.currency === 'GBP' ? '£' : '€';
+                        return (
+                          <>
+                            <option value="Micro">Micro (&lt; {sym}5)</option>
+                            <option value="Low">Low ({sym}5 - {sym}20)</option>
+                            <option value="Mid">Mid ({sym}20 - {sym}100)</option>
+                            <option value="High">High ({sym}100+)</option>
+                          </>
+                        );
+                      })()}
                     </select>
                   </div>
                 </div>
@@ -801,7 +811,7 @@ export default function SettingsPage() {
             <span>{t.settings.unsavedChanges}</span>
           </div>
           <button className={styles.saveBtn} onClick={handleSave} disabled={isSaving || !!usernameError}>
-            {isSaving ? 'Saving...' : t.settings.saveChangesBtn}
+            {isSaving ? t.settings.savingBtn : t.settings.saveChangesBtn}
           </button>
         </div>
       )}

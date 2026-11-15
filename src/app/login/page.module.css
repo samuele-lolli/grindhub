@@ -58,7 +58,7 @@
   gap: var(--space-3);
 }
 
-.googleBtn, .appleBtn {
+.googleBtn {
   display: flex;
   align-items: center;
   justify-content: center;
@@ -70,9 +70,6 @@
   font-weight: var(--font-medium);
   cursor: pointer;
   transition: all var(--transition-fast);
-}
-
-.googleBtn {
   background: white;
   color: #1f2937;
   border: 1px solid transparent;
@@ -85,23 +82,6 @@
 }
 
 .googleIcon {
-  width: 20px;
-  height: 20px;
-}
-
-.appleBtn {
-  background: #000;
-  color: #fff;
-  border: 1px solid rgba(255, 255, 255, 0.1);
-}
-
-.appleBtn:hover {
-  background: #111;
-  transform: translateY(-1px);
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.2);
-}
-
-.appleIcon {
   width: 20px;
   height: 20px;
 }
@@ -170,4 +150,4 @@
     transform: translateY(0);
   }
 }
-.spin { animation: spin 1s linear infinite; } @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } } .legal { margin-top: 24px; font-size: 0.85rem; color: var(--text-muted); text-align: center; } .legal a { color: var(--accent-primary); text-decoration: none; } .legal a:hover { text-decoration: underline; } 
+.spin { animation: spin 1s linear infinite; } @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } } .legal { margin-top: 24px; font-size: 0.85rem; color: var(--text-muted); text-align: center; } .legal a { color: var(--accent-blue); text-decoration: none; } .legal a:hover { text-decoration: underline; } 

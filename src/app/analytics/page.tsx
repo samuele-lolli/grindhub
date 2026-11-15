@@ -40,9 +40,10 @@ import {
   isSessionProfitable,
   isoToDateInput,
   sortSessionsAsc,
-  getTimeFilterDate,
+  formatChartDayLabel,
+  buildPlayableBankrollCurve,
 } from '@/lib/utils';
-import { format, parseISO } from 'date-fns';
+import { parseISO } from 'date-fns';
 import type { TimeFilter, Platform } from '@/types';
 import styles from './page.module.css';
 
@@ -62,13 +63,7 @@ ChartJS.register(
   Filler
 );
 
-const timeFilters: { id: TimeFilter; label: string }[] = [
-  { id: '7d', label: '7D' },
-  { id: '30d', label: '30D' },
-  { id: '90d', label: '90D' },
-  { id: '1y', label: '1Y' },
-  { id: 'all', label: 'All' },
-];
+const TIME_FILTER_IDS: TimeFilter[] = ['7d', '30d', '90d', '1y', 'all'];
 
 /**
  * AnalyticsPage — Rigorous end-of-session MTT telemetry & bankroll analytics.
@@ -83,6 +78,11 @@ export default function AnalyticsPage() {
   const currency = settings?.currency || 'EUR';
   const sym = currency === 'USD' ? '$' : currency === 'GBP' ? '£' : '€';
   const [filter, setFilter] = useState<TimeFilter>('all');
+
+  const timeFilters = useMemo(
+    () => TIME_FILTER_IDS.map((id) => ({ id, label: t.time[id] })),
+    [t.time]
+  );
 
   const filtered = useMemo(() => filterSessionsByTime(sessions, filter), [sessions, filter]);
   const stats = useMemo(() => getStats(filtered), [getStats, filtered]);
@@ -217,14 +217,16 @@ export default function AnalyticsPage() {
       profitByDay.set(key, (profitByDay.get(key) || 0) + getSessionProfit(s));
     });
 
-    Array.from(profitByDay.entries())
-      .sort((a, b) => a[0].localeCompare(b[0]))
-      .forEach(([dateStr, dailyProfit]) => {
-        runningProfit = Math.round((runningProfit + dailyProfit) * 100) / 100;
-        const parts = dateStr.split('-');
-        labels.push(`${parts[1]}/${parts[2]}`);
-        data.push(runningProfit);
-      });
+    const sortedDays = Array.from(profitByDay.entries()).sort((a, b) => a[0].localeCompare(b[0]));
+    const includeYear =
+      sortedDays.length > 1 &&
+      sortedDays[0][0].slice(0, 4) !== sortedDays[sortedDays.length - 1][0].slice(0, 4);
+
+    sortedDays.forEach(([dateStr, dailyProfit]) => {
+      runningProfit = Math.round((runningProfit + dailyProfit) * 100) / 100;
+      labels.push(formatChartDayLabel(dateStr, includeYear));
+      data.push(runningProfit);
+    });
 
     const isPositive = runningProfit >= 0;
     const color = isPositive ? '#00e599' : '#ff3b5c';
@@ -262,76 +264,13 @@ export default function AnalyticsPage() {
 
   // --- 1B: Playable Bankroll Over Time (Anchored at Window Start & Today) ---
   const bankrollChart = useMemo(() => {
-    const totalBankroll = accounts
-      .filter((a) => a.category === 'poker_room')
-      .reduce((sum, a) => sum + a.balance, 0);
-
-    const playableAccountIds = new Set(
-      accounts.filter((a) => a.category === 'poker_room').map((a) => a.id)
-    );
-
-    const dayChanges = new Map<string, number>();
-    let earliestDay = format(new Date(), 'yyyy-MM-dd');
-
-    transactions.forEach((tx) => {
-      if (playableAccountIds.has(tx.accountId) && tx.notes !== 'Initial Balance') {
-        const delta = tx.type === 'withdrawal' ? -Math.abs(tx.amount) : tx.amount;
-        const key = isoToDateInput(tx.date);
-        dayChanges.set(key, (dayChanges.get(key) || 0) + delta);
-        if (key < earliestDay) earliestDay = key;
-      }
-    });
-
-    const todayStr = format(new Date(), 'yyyy-MM-dd');
-    const baselineStartD = new Date(`${earliestDay}T12:00:00Z`);
-    baselineStartD.setUTCDate(baselineStartD.getUTCDate() - 1);
-    const todayD = new Date(`${todayStr}T12:00:00Z`);
-
-    const totalSpanDays = Math.min(
-      3650,
-      Math.max(2, Math.ceil((todayD.getTime() - baselineStartD.getTime()) / 86400000) + 1)
-    );
-
-    const allDays: string[] = [];
-    for (let i = 0; i < totalSpanDays; i++) {
-      const d = new Date(baselineStartD.getTime() + i * 86400000);
-      allDays.push(d.toISOString().split('T')[0]);
-    }
-
-    const byDay = new Map<string, number>();
-    let runningBankroll = totalBankroll;
-    for (let i = allDays.length - 1; i >= 0; i--) {
-      const key = allDays[i];
-      byDay.set(key, Math.round(runningBankroll * 100) / 100);
-      if (dayChanges.has(key)) {
-        runningBankroll -= dayChanges.get(key)!;
-      }
-    }
-
-    let chronologicalDays = Array.from(byDay.keys()).sort();
-
-    if (filter !== 'all') {
-      const cutoffDate = getTimeFilterDate(filter);
-      const cutoffStr = format(cutoffDate, 'yyyy-MM-dd');
-      const filteredDays = chronologicalDays.filter((d) => d >= cutoffStr);
-      if (filteredDays.length >= 2) {
-        chronologicalDays = filteredDays;
-      } else {
-        // Anchor cleanly at cutoffStr & todayStr even when no tx occurred in window
-        chronologicalDays = [cutoffStr, todayStr];
-        if (!byDay.has(cutoffStr)) byDay.set(cutoffStr, totalBankroll);
-        if (!byDay.has(todayStr)) byDay.set(todayStr, totalBankroll);
-      }
-    }
+    const curve = buildPlayableBankrollCurve(accounts, transactions, filter);
 
     return {
-      labels: chronologicalDays.map((d) => {
-        const parts = d.split('-');
-        return `${parts[1]}/${parts[2]}`;
-      }),
+      labels: curve.labels,
       datasets: [
         {
-          data: chronologicalDays.map((d) => byDay.get(d) ?? totalBankroll),
+          data: curve.values,
           fill: true,
           borderColor: '#00d2ff',
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -345,7 +284,7 @@ export default function AnalyticsPage() {
             return gradient;
           },
           cubicInterpolationMode: 'monotone' as const,
-          pointRadius: chronologicalDays.length <= 24 ? 3 : 0,
+          pointRadius: curve.labels.length <= 24 ? 3 : 0,
           pointHoverRadius: 5,
           borderWidth: 2,
           pointBackgroundColor: '#00d2ff',
@@ -367,14 +306,18 @@ export default function AnalyticsPage() {
     const rollingRois: number[] = [];
     const sessionAbis: number[] = [];
 
+    const includeYear =
+      sorted.length > 1 &&
+      isoToDateInput(sorted[0].date).slice(0, 4) !==
+        isoToDateInput(sorted[sorted.length - 1].date).slice(0, 4);
+
     sorted.forEach((s, idx) => {
       cumProfit += getSessionProfit(s);
       cumBuyIns += s.totalBuyIns;
       const roi = cumBuyIns > 0 ? Math.round(((cumProfit / cumBuyIns) * 100) * 10) / 10 : 0;
       const abi = Math.round(getSessionBuyIn(s) * 100) / 100;
       const dateStr = isoToDateInput(s.date);
-      const parts = dateStr.split('-');
-      labels.push(`#${idx + 1} (${parts[1]}/${parts[2]})`);
+      labels.push(`#${idx + 1} (${formatChartDayLabel(dateStr, includeYear)})`);
       rollingRois.push(roi);
       sessionAbis.push(abi);
     });
@@ -415,24 +358,18 @@ export default function AnalyticsPage() {
   const roomProfitData = useMemo(() => {
     const filteredSessionIds = new Set(filtered.map((s) => s.id));
     const accountById = new Map(accounts.map((a) => [a.id, a]));
-    const cutoffStr = filter === 'all' ? '' : format(getTimeFilterDate(filter), 'yyyy-MM-dd');
 
     const profitByRoom = new Map<string, { label: string; profit: number; syncedCount: number }>();
     const sessionsCoveredByLedger = new Set<string>();
 
-    // 1. Exact per-room ledger movements (`session_result` on `poker_room` accounts)
+    // 1. Exact per-room ledger movements (`session_result` linked to an in-window session)
     transactions.forEach((tx) => {
-      if (tx.type !== 'session_result') return;
+      if (tx.type !== 'session_result' || !tx.sessionId) return;
+      if (!filteredSessionIds.has(tx.sessionId)) return;
       const acc = accountById.get(tx.accountId);
       if (!acc || acc.category !== 'poker_room') return;
 
-      if (tx.sessionId) {
-        if (!filteredSessionIds.has(tx.sessionId)) return;
-        sessionsCoveredByLedger.add(tx.sessionId);
-      } else {
-        // Quick sync adjustment within window
-        if (cutoffStr && isoToDateInput(tx.date) < cutoffStr) return;
-      }
+      sessionsCoveredByLedger.add(tx.sessionId);
 
       const key = acc.platform !== 'other' ? acc.platform : acc.name;
       const label =
@@ -478,7 +415,7 @@ export default function AnalyticsPage() {
         },
       ],
     };
-  }, [filtered, accounts, transactions, filter, t.analytics.roomNetProfitLabel]);
+  }, [filtered, accounts, transactions, t.analytics.roomNetProfitLabel]);
 
   // --- 3A: ROI % & Efficiency by Grind Intensity (MTT/h) ---
   const grindIntensityChart = useMemo(() => {
