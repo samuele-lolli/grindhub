@@ -6,6 +6,8 @@
 /* --- CSS Custom Properties (Design Tokens) --- */
 
 :root {
+  color-scheme: dark;
+
   /* Background Colors — Deep Cyberpunk Abyss */
   --bg-primary: #070a12;
   --bg-secondary: #0d1322;
@@ -375,6 +377,18 @@ textarea:focus {
 input::placeholder,
 textarea::placeholder {
   color: var(--text-muted);
+}
+
+/* Hide ugly native white browser number spin buttons */
+input[type="number"]::-webkit-outer-spin-button,
+input[type="number"]::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+input[type="number"] {
+  -moz-appearance: textfield;
+  appearance: textfield;
 }
 
 select {

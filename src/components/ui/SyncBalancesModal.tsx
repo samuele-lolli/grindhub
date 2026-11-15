@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
-import { RefreshCw, Loader2 } from 'lucide-react';
+import { RefreshCw, Loader2, ChevronUp, ChevronDown } from 'lucide-react';
 import { useBankrollStore } from '@/stores/bankroll-store';
 import { useGoalsStore } from '@/stores/goals-store';
 import { useSettingsStore } from '@/stores/settings-store';
@@ -9,7 +9,6 @@ import { useI18n } from '@/i18n';
 import { useToast } from './Toast';
 import { Modal } from './Modal';
 import { formatCurrency } from '@/lib/utils';
-import styles from '@/app/bankroll/page.module.css';
 import localStyles from './SyncBalancesModal.module.css';
 
 interface SyncBalancesModalProps {
@@ -46,6 +45,15 @@ export function SyncBalancesModal({ isOpen, onClose }: SyncBalancesModalProps) {
       setBalances(initial);
     }
   }, [isOpen, accounts]);
+
+  const stepBalance = (accId: string, fallbackBalance: number, delta: number) => {
+    setBalances((prev) => {
+      const parsed = parseFloat(prev[accId]);
+      const base = isNaN(parsed) ? fallbackBalance : parsed;
+      const next = Math.max(0, Math.round((base + delta) * 100) / 100);
+      return { ...prev, [accId]: next.toString() };
+    });
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -128,6 +136,28 @@ export function SyncBalancesModal({ isOpen, onClose }: SyncBalancesModalProps) {
             }
             placeholder="0.00"
           />
+          <div className={localStyles.stepperCol}>
+            <button
+              type="button"
+              tabIndex={-1}
+              aria-label={`Increase ${acc.name} balance`}
+              className={localStyles.stepBtn}
+              disabled={isSubmitting}
+              onClick={() => stepBalance(acc.id, acc.balance, 1)}
+            >
+              <ChevronUp size={11} strokeWidth={2.5} />
+            </button>
+            <button
+              type="button"
+              tabIndex={-1}
+              aria-label={`Decrease ${acc.name} balance`}
+              className={localStyles.stepBtn}
+              disabled={isSubmitting}
+              onClick={() => stepBalance(acc.id, acc.balance, -1)}
+            >
+              <ChevronDown size={11} strokeWidth={2.5} />
+            </button>
+          </div>
         </div>
 
         {diffNum !== 0 && (
@@ -175,10 +205,10 @@ export function SyncBalancesModal({ isOpen, onClose }: SyncBalancesModalProps) {
           )}
         </div>
 
-        <div className={styles.formActions} style={{ marginTop: '24px' }}>
+        <div className={localStyles.footer}>
           <button
             type="button"
-            className={styles.cancelBtn}
+            className={localStyles.cancelBtn}
             onClick={onClose}
             disabled={isSubmitting}
           >
@@ -186,10 +216,10 @@ export function SyncBalancesModal({ isOpen, onClose }: SyncBalancesModalProps) {
           </button>
           <button
             type="submit"
-            className={styles.submitBtn}
+            className={localStyles.submitBtn}
             disabled={!hasChanges || isSubmitting}
           >
-            {isSubmitting ? <Loader2 size={16} /> : <RefreshCw size={16} />}
+            {isSubmitting ? <Loader2 size={16} className={localStyles.spinIcon} /> : <RefreshCw size={16} />}
             {isSubmitting ? t.syncModal.syncing : t.syncModal.syncBtn}
           </button>
         </div>

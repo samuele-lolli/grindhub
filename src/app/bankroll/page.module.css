@@ -94,10 +94,10 @@
 .formGroup { display: flex; flex-direction: column; gap: var(--space-1); }
 .formGroup label { font-size: var(--text-xs); color: var(--text-muted); text-transform: uppercase; font-weight: var(--font-semibold); }
 .formGroup input, .formGroup select { width: 100%; }
-.modalFooter { display: flex; justify-content: flex-end; gap: var(--space-3); margin-top: var(--space-2); padding-top: var(--space-4); border-top: 1px solid var(--border-secondary); }
+.modalFooter, .formActions { display: flex; justify-content: flex-end; gap: var(--space-3); margin-top: var(--space-2); padding-top: var(--space-4); border-top: 1px solid var(--border-secondary); }
 .cancelBtn { padding: 8px 16px; border-radius: var(--radius-md); background: var(--bg-tertiary); border: 1px solid var(--border-primary); color: var(--text-primary); cursor: pointer; font-weight: var(--font-medium); }
-.saveBtn { padding: 8px 16px; border-radius: var(--radius-md); background: var(--accent-blue); border: none; color: white; cursor: pointer; font-weight: var(--font-medium); }
-.saveBtn:hover { filter: brightness(1.1); }
+.saveBtn, .submitBtn { display: inline-flex; align-items: center; gap: 8px; padding: 8px 16px; border-radius: var(--radius-md); background: var(--gradient-primary); border: none; color: white; cursor: pointer; font-weight: var(--font-semibold); }
+.saveBtn:hover, .submitBtn:hover { filter: brightness(1.1); }
 
 @media (max-width: 1024px) { .heroGrid, .mainGrid { grid-template-columns: 1fr; } }
 @media (max-width: 768px) { .heroValue { font-size: 2.5rem; } .actionsGrid { grid-template-columns: 1fr 1fr; } .timeFilters { flex-wrap: wrap; max-width: 100%; } }
