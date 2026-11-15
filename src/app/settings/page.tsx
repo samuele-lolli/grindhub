@@ -1,7 +1,8 @@
 'use client';
 
 import React, { useState, useEffect, useCallback } from 'react';
-import { Settings, User, Shield, Globe, Moon, CheckCircle2, AlertTriangle, FileSpreadsheet, FileJson, X, Trash2 } from 'lucide-react';
+import Link from 'next/link';
+import { Settings, User, Shield, Globe, Moon, CheckCircle2, AlertTriangle, FileSpreadsheet, FileJson, X, Trash2, ExternalLink, Cookie } from 'lucide-react';
 import { useSettingsStore } from '@/stores/settings-store';
 import { useProfileStore } from '@/stores/profile-store';
 import { useSessionStore } from '@/stores/session-store';
@@ -768,6 +769,74 @@ export default function SettingsPage() {
                     />
                     <span className={styles.slider}></span>
                   </label>
+                </div>
+              </div>
+
+              {/* Legal, Privacy & Cookie Notice */}
+              <h2 className={styles.sectionTitle} style={{ marginTop: '2rem' }}>
+                {t.settings.legalSectionTitle}
+              </h2>
+              <div className={styles.card}>
+                <div className={styles.toggleRow}>
+                  <div>
+                    <span className={styles.toggleLabel}>{t.settings.privacyPolicyTitle}</span>
+                    <span className={styles.toggleDesc}>{t.settings.privacyPolicyDesc}</span>
+                  </div>
+                  <Link
+                    href="/privacy"
+                    style={{
+                      display: 'inline-flex', alignItems: 'center', gap: '6px',
+                      padding: '8px 14px', borderRadius: 'var(--radius-md)', fontSize: '12px', fontWeight: 600,
+                      background: 'var(--bg-glass)', border: '1px solid var(--border-primary)', color: 'var(--text-primary)',
+                      textDecoration: 'none', flexShrink: 0,
+                    }}
+                  >
+                    {t.settings.openLink}
+                    <ExternalLink size={14} />
+                  </Link>
+                </div>
+
+                <div className={styles.divider} />
+
+                <div className={styles.toggleRow}>
+                  <div>
+                    <span className={styles.toggleLabel}>{t.settings.termsTitle}</span>
+                    <span className={styles.toggleDesc}>{t.settings.termsDesc}</span>
+                  </div>
+                  <Link
+                    href="/terms"
+                    style={{
+                      display: 'inline-flex', alignItems: 'center', gap: '6px',
+                      padding: '8px 14px', borderRadius: 'var(--radius-md)', fontSize: '12px', fontWeight: 600,
+                      background: 'var(--bg-glass)', border: '1px solid var(--border-primary)', color: 'var(--text-primary)',
+                      textDecoration: 'none', flexShrink: 0,
+                    }}
+                  >
+                    {t.settings.openLink}
+                    <ExternalLink size={14} />
+                  </Link>
+                </div>
+
+                <div className={styles.divider} />
+
+                <div className={styles.toggleRow}>
+                  <div>
+                    <span className={styles.toggleLabel}>{t.settings.cookieBannerTitle}</span>
+                    <span className={styles.toggleDesc}>{t.settings.cookieBannerDesc}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => window.dispatchEvent(new Event('grindhub-open-cookie-banner'))}
+                    style={{
+                      display: 'inline-flex', alignItems: 'center', gap: '6px',
+                      padding: '8px 14px', borderRadius: 'var(--radius-md)', fontSize: '12px', fontWeight: 600,
+                      background: 'var(--bg-glass)', border: '1px solid var(--border-primary)', color: 'var(--text-primary)',
+                      cursor: 'pointer', flexShrink: 0,
+                    }}
+                  >
+                    <Cookie size={14} />
+                    {t.settings.reopenBannerBtn}
+                  </button>
                 </div>
               </div>
 

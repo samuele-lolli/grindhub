@@ -595,14 +595,23 @@
     "gameTypeSpinSoon": "Spin & Go (Coming Soon)",
     "deleteSuccessToast": "Account deleted successfully.",
     "deleteServerErr": "Failed to delete account on server",
-    "deleteErrorToast": "An error occurred while deleting your account. Please try again."
+    "deleteErrorToast": "An error occurred while deleting your account. Please try again.",
+    "legalSectionTitle": "Legal, Privacy & Cookie Notice",
+    "privacyPolicyTitle": "Privacy & Cookie Policy (GDPR)",
+    "privacyPolicyDesc": "Review legal bases, technical storage keys, EU sub-processors, and your data rights.",
+    "termsTitle": "Terms of Service",
+    "termsDesc": "Review platform scope, 18+ age requirement, non-gambling disclaimer, and community rules.",
+    "cookieBannerTitle": "Technical Cookie Notice",
+    "cookieBannerDesc": "Reopen the essential cookie & local storage notice banner at any time.",
+    "openLink": "Open",
+    "reopenBannerBtn": "Review Notice"
   },
   "cookies": {
-    "title": "Privacy & Essential Cookies",
-    "text": "GrindHub uses strictly necessary authentication cookies to keep your session secure and local preferences to remember your HUD settings. Read more in our",
-    "privacyLink": "Privacy Policy",
+    "title": "Privacy & Technical Cookies",
+    "text": "GrindHub uses strictly necessary technical cookies & local storage only (zero ad or analytics trackers) to secure your session and HUD preferences. Learn more in our",
+    "privacyLink": "Privacy & Cookie Policy",
     "declineOptional": "Essential Only",
-    "acceptAll": "Accept All"
+    "acceptAll": "Acknowledge"
   },
   "errors": {
     "notFoundTitle": "Folded before the flop?",

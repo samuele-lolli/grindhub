@@ -595,14 +595,23 @@
     "gameTypeSpinSoon": "Spin & Go (Prossimamente)",
     "deleteSuccessToast": "Account eliminato definitivamente.",
     "deleteServerErr": "Impossibile eliminare l'account sul server",
-    "deleteErrorToast": "Si è verificato un errore durante l'eliminazione dell'account. Riprova."
+    "deleteErrorToast": "Si è verificato un errore durante l'eliminazione dell'account. Riprova.",
+    "legalSectionTitle": "Documenti Legali, Privacy & Cookie",
+    "privacyPolicyTitle": "Informativa Privacy & Cookie (GDPR)",
+    "privacyPolicyDesc": "Consulta basi giuridiche, chiavi di storage tecnico, sub-responsabili UE e i tuoi diritti.",
+    "termsTitle": "Termini di Servizio",
+    "termsDesc": "Consulta natura del servizio, requisito 18+, esclusione gioco d'azzardo e regole community.",
+    "cookieBannerTitle": "Informativa Cookie Tecnici",
+    "cookieBannerDesc": "Riapri in qualsiasi momento il banner informativo sui cookie tecnici e storage locale.",
+    "openLink": "Apri",
+    "reopenBannerBtn": "Rivedi Banner"
   },
   "cookies": {
     "title": "Privacy & Cookie Tecnici",
-    "text": "GrindHub utilizza cookie tecnici strettamente necessari per mantenere sicuro il tuo accesso e salvare le tue preferenze HUD. Maggiori dettagli nella nostra",
-    "privacyLink": "Privacy Policy",
+    "text": "GrindHub utilizza esclusivamente cookie tecnici e storage locale strettamente necessari (zero tracker pubblicitari o analytics) per proteggere il tuo accesso e salvare le preferenze HUD. Maggiori dettagli nella nostra",
+    "privacyLink": "Informativa Privacy & Cookie",
     "declineOptional": "Solo Essenziali",
-    "acceptAll": "Accetta Tutti"
+    "acceptAll": "Ho capito"
   },
   "errors": {
     "notFoundTitle": "Foldato pre-flop?",

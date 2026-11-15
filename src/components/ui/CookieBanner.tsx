@@ -5,13 +5,27 @@ import Link from 'next/link';
 import { useI18n } from '@/i18n';
 import styles from './CookieBanner.module.css';
 
+const COOKIE_STORAGE_KEY = 'grindhub-cookie-consent';
+const OPEN_BANNER_EVENT = 'grindhub-open-cookie-banner';
+
 function subscribe(callback: () => void) {
+  const handleReopen = () => {
+    if (typeof window !== 'undefined') {
+      localStorage.removeItem(COOKIE_STORAGE_KEY);
+    }
+    callback();
+  };
+
   window.addEventListener('storage', callback);
-  return () => window.removeEventListener('storage', callback);
+  window.addEventListener(OPEN_BANNER_EVENT, handleReopen);
+  return () => {
+    window.removeEventListener('storage', callback);
+    window.removeEventListener(OPEN_BANNER_EVENT, handleReopen);
+  };
 }
 
 function getSnapshot() {
-  return typeof window !== 'undefined' && !localStorage.getItem('grindhub-cookie-consent');
+  return typeof window !== 'undefined' && !localStorage.getItem(COOKIE_STORAGE_KEY);
 }
 
 function getServerSnapshot() {
@@ -23,12 +37,12 @@ export function CookieBanner() {
   const isVisible = useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
 
   const handleAccept = () => {
-    localStorage.setItem('grindhub-cookie-consent', 'accepted');
+    localStorage.setItem(COOKIE_STORAGE_KEY, 'accepted');
     window.dispatchEvent(new Event('storage'));
   };
 
   const handleDecline = () => {
-    localStorage.setItem('grindhub-cookie-consent', 'declined');
+    localStorage.setItem(COOKIE_STORAGE_KEY, 'declined');
     window.dispatchEvent(new Event('storage'));
   };
 
@@ -40,7 +54,7 @@ export function CookieBanner() {
         <h3 className={styles.title}>{t.cookies.title}</h3>
         <p className={styles.text}>
           {t.cookies.text}{' '}
-          <Link href="/privacy" className={styles.link}>
+          <Link href="/privacy#cookies" className={styles.link}>
             {t.cookies.privacyLink}
           </Link>
           .

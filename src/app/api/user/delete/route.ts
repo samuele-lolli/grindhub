@@ -21,6 +21,8 @@ export async function DELETE(request: Request) {
       },
     });
 
+    const cookieStore = await cookies();
+
     // Resolve authenticated user via Bearer token or SSR cookies
     let verifiedUserId: string | null = null;
     const authHeader = request.headers.get('Authorization');
@@ -34,7 +36,6 @@ export async function DELETE(request: Request) {
     }
 
     if (!verifiedUserId) {
-      const cookieStore = await cookies();
       const ssrClient = createServerClient(supabaseUrl, anonKey, {
         cookies: {
           getAll() {
@@ -59,7 +60,19 @@ export async function DELETE(request: Request) {
       return NextResponse.json({ error: 'Failed to delete user account' }, { status: 500 });
     }
 
-    return NextResponse.json({ success: true, message: 'User account deleted successfully' });
+    const response = NextResponse.json({ success: true, message: 'User account deleted successfully' });
+
+    // Purge all Supabase SSR auth cookies from the client immediately upon permanent deletion
+    for (const cookie of cookieStore.getAll()) {
+      if (cookie.name.startsWith('sb-')) {
+        response.cookies.set(cookie.name, '', {
+          path: '/',
+          maxAge: 0,
+        });
+      }
+    }
+
+    return response;
   } catch (error) {
     console.error('Unexpected error during user deletion:', error);
     return NextResponse.json({ error: 'Internal server error' }, { status: 500 });
