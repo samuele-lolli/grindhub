@@ -15,7 +15,7 @@ import {
   ArrowUpRight,
   Users,
   Wallet,
-  ArrowRightLeft,
+  RefreshCw,
   Flame,
 } from 'lucide-react';
 import { useSessionStore } from '@/stores/session-store';
@@ -34,10 +34,11 @@ import {
   getSessionProfit,
   getProfitClass,
   getBankrollHealth,
-  platformLabels,
+  getPlatformLabel,
   sortSessionsDesc,
   isoToDateInput,
 } from '@/lib/utils';
+import type { Goal } from '@/types';
 import styles from './page.module.css';
 
 /**
@@ -55,28 +56,48 @@ export default function DashboardPage() {
   const [showSyncModal, setShowSyncModal] = useState(false);
 
   const currency = settings?.currency || 'EUR';
-  const activeGoals = useMemo(() => goals.filter((g) => g.status === 'active').slice(0, 2), [goals]);
+  const activeGoals = useMemo(
+    () => goals.filter((g) => g.status === 'active').slice(0, 3),
+    [goals],
+  );
 
   const stats = useMemo(() => getStats(sessions), [getStats, sessions]);
   const totalBankroll = useMemo(
-    () => accounts.filter((a) => a.category === 'poker_room').reduce((sum, a) => sum + a.balance, 0),
-    [accounts]
+    () =>
+      accounts
+        .filter((a) => a.category === 'poker_room')
+        .reduce((sum, a) => sum + a.balance, 0),
+    [accounts],
   );
   const totalNetWorth = useMemo(
     () => accounts.reduce((sum, a) => sum + a.balance, 0),
-    [accounts]
+    [accounts],
+  );
+  const abiRatio = useMemo(
+    () => (stats.avgBuyIn > 0 ? totalBankroll / stats.avgBuyIn : 0),
+    [totalBankroll, stats.avgBuyIn],
   );
   const abiBuyIns = useMemo(
-    () => (stats.avgBuyIn > 0 ? Math.floor(totalBankroll / stats.avgBuyIn) : 0),
-    [totalBankroll, stats.avgBuyIn]
+    () => (stats.avgBuyIn > 0 && totalBankroll >= stats.avgBuyIn ? Math.floor(abiRatio) : 0),
+    [stats.avgBuyIn, totalBankroll, abiRatio],
+  );
+  const rollDepthDisplay = useMemo(() => {
+    if (stats.avgBuyIn <= 0) return '—';
+    if (totalBankroll >= stats.avgBuyIn) return `${Math.floor(abiRatio)}x ABI`;
+    return `${abiRatio.toFixed(1)}x ABI`;
+  }, [stats.avgBuyIn, totalBankroll, abiRatio]);
+
+  const hasPokerRooms = useMemo(
+    () => accounts.some((a) => a.category === 'poker_room'),
+    [accounts],
   );
   const recommendedSafeAbi = useMemo(
     () => (totalBankroll > 0 ? totalBankroll / 100 : 0),
-    [totalBankroll]
+    [totalBankroll],
   );
   const health = useMemo(
-    () => getBankrollHealth(totalBankroll, stats.avgBuyIn, 'mtt'),
-    [totalBankroll, stats.avgBuyIn]
+    () => getBankrollHealth(totalBankroll, stats.avgBuyIn, 'mtt', hasPokerRooms),
+    [totalBankroll, stats.avgBuyIn, hasPokerRooms],
   );
   const recentSessions = useMemo(() => sortSessionsDesc(sessions).slice(0, 8), [sessions]);
 
@@ -85,22 +106,29 @@ export default function DashboardPage() {
     const now = new Date();
     const currentMonthPrefix = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
     const monthSessions = sessions.filter((s) =>
-      isoToDateInput(s.date).startsWith(currentMonthPrefix)
+      isoToDateInput(s.date).startsWith(currentMonthPrefix),
     );
-    const monthProfit = monthSessions.reduce((sum, s) => sum + getSessionProfit(s), 0);
-    const monthBuyIns = monthSessions.reduce((sum, s) => sum + s.totalBuyIns, 0);
+    let monthProfit = 0;
+    let monthBuyIns = 0;
+    let monthMtts = 0;
+    let bestSession = 0;
+    let worstSession = 0;
+    let winCount = 0;
+
+    monthSessions.forEach((s, idx) => {
+      const p = getSessionProfit(s);
+      monthProfit += p;
+      monthBuyIns += s.totalBuyIns;
+      monthMtts += s.eventCount || 1;
+      if (p > 0) winCount++;
+      if (idx === 0 || p > bestSession) bestSession = p;
+      if (idx === 0 || p < worstSession) worstSession = p;
+    });
+
     const monthRoi = monthBuyIns > 0 ? (monthProfit / monthBuyIns) * 100 : 0;
-    const monthMtts = monthSessions.reduce((sum, s) => sum + (s.eventCount || 1), 0);
-    const monthHours = monthSessions.reduce((sum, s) => sum + s.duration / 60, 0);
-    const bestSession =
-      monthSessions.length > 0 ? Math.max(...monthSessions.map((s) => getSessionProfit(s))) : 0;
-    const worstSession =
-      monthSessions.length > 0 ? Math.min(...monthSessions.map((s) => getSessionProfit(s))) : 0;
-    const winCount = monthSessions.filter((s) => getSessionProfit(s) > 0).length;
     return {
       count: monthSessions.length,
       mtts: monthMtts,
-      hours: monthHours,
       profit: monthProfit,
       roi: monthRoi,
       best: bestSession,
@@ -114,14 +142,14 @@ export default function DashboardPage() {
     month: 'long',
     day: 'numeric',
   });
-  const displayName = profile?.displayName || 'Player';
+  const displayName = profile?.displayName || t.common.playerFallback;
   const totalBuyInsInvested = useMemo(
     () => sessions.reduce((sum, s) => sum + s.totalBuyIns, 0),
-    [sessions]
+    [sessions],
   );
   const totalCashesCount = useMemo(
     () => sessions.reduce((sum, s) => sum + s.cashesCount, 0),
-    [sessions]
+    [sessions],
   );
 
   const statCards = [
@@ -130,42 +158,45 @@ export default function DashboardPage() {
       value: formatCurrency(stats.totalProfit, currency, true),
       sub: `${stats.winRate.toFixed(0)}% ${t.dashboard.winningSessions}`,
       icon: <DollarSign size={20} />,
-      color: stats.totalProfit >= 0 ? 'green' : 'red',
+      color: stats.totalProfit > 0 ? 'green' : stats.totalProfit < 0 ? 'red' : 'blue',
     },
     {
       label: t.analytics.roi,
       value: formatPercent(stats.roi),
       sub: `${t.dashboard.invested}: ${formatCurrency(totalBuyInsInvested, currency)}`,
       icon: <TrendingUp size={20} />,
-      color: 'blue',
+      color: stats.roi >= 0 ? 'blue' : 'red',
     },
     {
       label: t.analytics.itm,
       value: `${stats.itm.toFixed(1)}%`,
-      sub: `${formatNumber(totalCashesCount)} / ${formatNumber(stats.totalTournaments)} MTT`,
+      sub: `${formatNumber(totalCashesCount, 0, locale)} / ${formatNumber(stats.totalTournaments, 0, locale)} MTT`,
       icon: <Target size={20} />,
       color: 'purple',
     },
     {
       label: t.dashboard.mttVolume,
-      value: `${formatNumber(stats.totalTournaments)} MTT`,
-      sub: `${formatNumber(stats.totalSessions)} ${t.dashboard.sessionsLogged}`,
+      value: `${formatNumber(stats.totalTournaments, 0, locale)} MTT`,
+      sub: `${formatNumber(stats.totalSessions, 0, locale)} ${t.dashboard.sessionsLogged}`,
       icon: <BarChart3 size={20} />,
       color: 'gold',
     },
     {
       label: t.analytics.avgBuyIn,
       value: formatCurrency(stats.avgBuyIn, currency),
-      sub: abiBuyIns > 0 ? `${abiBuyIns}x ${t.dashboard.inRoll}` : t.dashboard.safeTarget,
+      sub:
+        stats.avgBuyIn > 0
+          ? `${abiBuyIns > 0 ? abiBuyIns : abiRatio.toFixed(1)}x ${t.dashboard.inRoll}`
+          : t.dashboard.safeTarget,
       icon: <CreditCard size={20} />,
       color: 'blue',
     },
     {
       label: t.analytics.hourlyRate,
-      value: formatCurrency(stats.hourlyRate, currency, true),
+      value: `${formatCurrency(stats.hourlyRate, currency, true)}/h`,
       sub: `${stats.totalHoursPlayed.toFixed(1)}h ${t.dashboard.totalGrind}`,
       icon: <Clock size={20} />,
-      color: stats.hourlyRate >= 0 ? 'green' : 'red',
+      color: stats.hourlyRate > 0 ? 'green' : stats.hourlyRate < 0 ? 'red' : 'blue',
     },
   ];
 
@@ -173,11 +204,32 @@ export default function DashboardPage() {
     healthy: 'var(--accent-green)',
     caution: 'var(--accent-gold)',
     danger: 'var(--accent-red)',
+    uncalibrated: 'var(--text-secondary)',
   };
   const healthLabels: Record<string, string> = {
     healthy: t.dashboard.healthHealthy,
     caution: t.dashboard.healthCaution,
     danger: t.dashboard.healthDanger,
+    uncalibrated: t.dashboard.healthUncalibrated,
+  };
+
+  const formatGoalProgress = (goal: Goal): string => {
+    if (goal.type === 'profit' || goal.type === 'bankroll') {
+      return `${formatCurrency(goal.currentValue, currency)} / ${formatCurrency(
+        goal.targetValue,
+        currency,
+      )}`;
+    }
+    if (goal.type === 'roi') {
+      return `${Number(goal.currentValue.toFixed(1))}% / ${goal.targetValue}%`;
+    }
+    if (goal.type === 'time') {
+      return `${Number(goal.currentValue.toFixed(1))}h / ${goal.targetValue}h`;
+    }
+    if (goal.type === 'volume') {
+      return `${formatNumber(goal.currentValue, 0, locale)} / ${formatNumber(goal.targetValue, 0, locale)} MTT`;
+    }
+    return `${formatNumber(goal.currentValue, 0, locale)} / ${formatNumber(goal.targetValue, 0, locale)}`;
   };
 
   return (
@@ -215,7 +267,7 @@ export default function DashboardPage() {
               </span>
             )}
           </div>
-          <p className={styles.welcomeSub} style={{ textTransform: 'capitalize' }}>
+          <p className={styles.welcomeSub}>
             {today} — {t.dashboard.controlRoom}
           </p>
         </div>
@@ -225,9 +277,9 @@ export default function DashboardPage() {
             onClick={() => setShowSyncModal(true)}
             className={styles.syncRollBtn}
           >
-            <ArrowRightLeft size={16} /> {t.dashboard.quickSync}
+            <RefreshCw size={16} /> {t.dashboard.quickSync}
           </button>
-          <Link href="/sessions" className={styles.addSessionBtn}>
+          <Link href="/sessions?new=1" className={styles.addSessionBtn}>
             <Plus size={18} /> {t.dashboard.addSession}
           </Link>
         </div>
@@ -270,10 +322,13 @@ export default function DashboardPage() {
               recentSessions.map((session, i) => {
                 const profit = getSessionProfit(session);
                 const name = `${t.dashboard.mttSessionLabel} (${session.eventCount} MTT · ${session.cashesCount} ITM)`;
-                const plats = session.platforms.map((p) => platformLabels[p] || p).join(', ');
+                const plats = session.platforms
+                  .map((p) => getPlatformLabel(p, locale))
+                  .join(', ');
                 return (
-                  <div
+                  <Link
                     key={session.id}
+                    href="/sessions"
                     className={styles.sessionRow}
                     style={{ animationDelay: `${i * 40}ms` }}
                   >
@@ -288,7 +343,7 @@ export default function DashboardPage() {
                     <span className={`${styles.sessionProfit} ${getProfitClass(profit)}`}>
                       {formatCurrency(profit, currency, true)}
                     </span>
-                  </div>
+                  </Link>
                 );
               })
             )}
@@ -307,10 +362,13 @@ export default function DashboardPage() {
             </div>
             <div className={styles.bankrollCard}>
               <div className={styles.bankrollTop}>
-                <Wallet size={22} className={styles.bankrollIcon} />
+                <Wallet
+                  size={22}
+                  className={`${styles.bankrollIcon} ${getProfitClass(totalBankroll)}`}
+                />
                 <div>
                   <span className={styles.bankrollLabel}>{t.dashboard.playableBankroll}</span>
-                  <span className={styles.bankrollValue}>
+                  <span className={`${styles.bankrollValue} ${getProfitClass(totalBankroll)}`}>
                     {formatCurrency(totalBankroll, currency)}
                   </span>
                 </div>
@@ -321,94 +379,44 @@ export default function DashboardPage() {
                   <Shield size={12} /> {healthLabels[health]}
                 </span>
               </div>
-              <div
-                style={{
-                  display: 'grid',
-                  gridTemplateColumns: 'repeat(3, 1fr)',
-                  gap: '8px',
-                  padding: '10px 12px',
-                  marginBottom: '12px',
-                  borderRadius: 'var(--radius-md)',
-                  background: 'rgba(0, 210, 255, 0.04)',
-                  border: '1px solid var(--border-secondary)',
-                }}
-              >
+              <div className={styles.bankrollMetricsGrid}>
                 <div>
-                  <span
-                    style={{
-                      display: 'block',
-                      fontSize: '10px',
-                      color: 'var(--text-muted)',
-                      textTransform: 'uppercase',
-                    }}
-                  >
-                    {t.dashboard.netWorth}
-                  </span>
-                  <span
-                    style={{
-                      fontFamily: 'var(--font-mono)',
-                      fontSize: '13px',
-                      fontWeight: 700,
-                      color: 'var(--text-primary)',
-                    }}
-                  >
+                  <span className={styles.metricMiniLabel}>{t.dashboard.netWorth}</span>
+                  <span className={styles.metricMiniValue}>
                     {formatCurrency(totalNetWorth, currency)}
                   </span>
                 </div>
                 <div>
-                  <span
-                    style={{
-                      display: 'block',
-                      fontSize: '10px',
-                      color: 'var(--text-muted)',
-                      textTransform: 'uppercase',
-                    }}
-                  >
-                    {t.dashboard.rollDepth}
-                  </span>
-                  <span
-                    style={{
-                      fontFamily: 'var(--font-mono)',
-                      fontSize: '13px',
-                      fontWeight: 700,
-                      color: 'var(--accent-blue)',
-                    }}
-                  >
-                    {abiBuyIns > 0 ? `${abiBuyIns}x ABI` : '—'}
+                  <span className={styles.metricMiniLabel}>{t.dashboard.rollDepth}</span>
+                  <span className={styles.metricMiniValue} style={{ color: 'var(--accent-blue)' }}>
+                    {rollDepthDisplay}
                   </span>
                 </div>
                 <div>
+                  <span className={styles.metricMiniLabel}>{t.dashboard.safeAbi100}</span>
                   <span
-                    style={{
-                      display: 'block',
-                      fontSize: '10px',
-                      color: 'var(--text-muted)',
-                      textTransform: 'uppercase',
-                    }}
-                  >
-                    {t.dashboard.safeAbi100}
-                  </span>
-                  <span
-                    style={{
-                      fontFamily: 'var(--font-mono)',
-                      fontSize: '13px',
-                      fontWeight: 700,
-                      color: 'var(--accent-green)',
-                    }}
+                    className={styles.metricMiniValue}
+                    style={{ color: 'var(--accent-green)' }}
                   >
                     {formatCurrency(recommendedSafeAbi, currency)}
                   </span>
                 </div>
               </div>
               <div className={styles.accountsList}>
-                {accounts.slice(0, 4).map((acc) => (
-                  <div key={acc.id} className={styles.accountRow}>
-                    <span className={styles.accountName}>{acc.name}</span>
-                    <span className={styles.accountBalance}>
-                      {formatCurrency(acc.balance, acc.currency || currency)}
-                    </span>
-                  </div>
-                ))}
+                {accounts.length === 0 ? (
+                  <Link href="/bankroll" className={styles.emptyAccountsLink}>
+                    {t.bankroll.emptyAccounts}
+                  </Link>
+                ) : (
+                  accounts.map((acc) => (
+                    <div key={acc.id} className={styles.accountRow}>
+                      <span className={styles.accountName}>{acc.name}</span>
+                      <span className={styles.accountBalance}>
+                        {formatCurrency(acc.balance, acc.currency || currency)}
+                      </span>
+                    </div>
+                  ))
+                )}
               </div>
             </div>
           </div>
@@ -421,73 +429,60 @@ export default function DashboardPage() {
                 {t.dashboard.manage} <ChevronRight size={14} />
               </Link>
             </div>
-            <div className={styles.quickActions} style={{ flexDirection: 'column', gap: '12px' }}>
+            <div className={styles.quickActions}>
               {activeGoals.length === 0 ? (
-                <div
-                  className={styles.actionCard}
-                  style={{ cursor: 'default', justifyContent: 'center' }}
-                >
+                <Link href="/goals" className={styles.actionCard}>
                   <span style={{ color: 'var(--text-muted)' }}>{t.dashboard.noActiveGoals}</span>
-                </div>
+                  <ArrowUpRight size={14} />
+                </Link>
               ) : (
-                activeGoals.map((goal) => (
-                  <div
-                    key={goal.id}
-                    className={styles.actionCard}
-                    style={{
-                      flexDirection: 'column',
-                      alignItems: 'stretch',
-                      gap: '8px',
-                      cursor: 'default',
-                    }}
-                  >
-                    <div
-                      style={{
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        alignItems: 'center',
-                      }}
-                    >
-                      <span style={{ fontWeight: 'var(--font-semibold)' }}>{goal.title}</span>
-                      <span
-                        style={{
-                          fontSize: '12px',
-                          color: 'var(--text-secondary)',
-                          fontFamily: 'var(--font-mono)',
-                        }}
-                      >
-                        {goal.type === 'profit' || goal.type === 'bankroll'
-                          ? `${formatCurrency(goal.currentValue, currency)} / ${formatCurrency(
-                              goal.targetValue,
-                              currency
-                            )}`
-                          : `${goal.currentValue} / ${goal.targetValue}${
-                              goal.type === 'roi' ? '%' : ''
-                            }`}
-                      </span>
-                    </div>
-                    <div
-                      style={{
-                        width: '100%',
-                        height: '6px',
-                        background: 'var(--bg-tertiary)',
-                        borderRadius: '3px',
-                        overflow: 'hidden',
-                      }}
-                    >
+                activeGoals.map((goal) => {
+                  const pct =
+                    goal.targetValue > 0
+                      ? Math.min(100, Math.max(0, (goal.currentValue / goal.targetValue) * 100))
+                      : 0;
+                  return (
+                    <div key={goal.id} className={styles.goalCard}>
                       <div
                         style={{
-                          height: '100%',
-                          background: 'var(--gradient-primary)',
-                          width: `${Math.min(
-                            100,
-                            Math.max(0, (goal.currentValue / goal.targetValue) * 100)
-                          )}%`,
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          gap: '8px',
                         }}
-                      />
+                      >
+                        <span style={{ fontWeight: 'var(--font-semibold)' }}>{goal.title}</span>
+                        <span
+                          style={{
+                            fontSize: '12px',
+                            color: 'var(--text-secondary)',
+                            fontFamily: 'var(--font-mono)',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          {formatGoalProgress(goal)}
+                        </span>
+                      </div>
+                      <div
+                        style={{
+                          width: '100%',
+                          height: '6px',
+                          background: 'var(--bg-tertiary)',
+                          borderRadius: '3px',
+                          overflow: 'hidden',
+                        }}
+                      >
+                        <div
+                          style={{
+                            height: '100%',
+                            background: 'var(--gradient-primary)',
+                            width: `${pct}%`,
+                          }}
+                        />
+                      </div>
                     </div>
-                  </div>
-                ))
+                  );
+                })
               )}
             </div>
           </div>
@@ -522,16 +517,14 @@ export default function DashboardPage() {
             <span className={styles.monthStatValue}>
               {thisMonthStats.mtts} MTT{' '}
               <small style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-                ({thisMonthStats.count}s)
+                ({thisMonthStats.count})
               </small>
             </span>
           </div>
           <div className={styles.monthStat}>
             <span className={styles.monthStatLabel}>{t.sessions.profit}</span>
             <span
-              className={`${styles.monthStatValue} ${
-                thisMonthStats.profit >= 0 ? 'profit-positive' : 'profit-negative'
-              }`}
+              className={`${styles.monthStatValue} ${getProfitClass(thisMonthStats.profit)}`}
             >
               {formatCurrency(thisMonthStats.profit, currency, true)}
             </span>
@@ -544,14 +537,26 @@ export default function DashboardPage() {
           </div>
           <div className={styles.monthStat}>
             <span className={styles.monthStatLabel}>{t.dashboard.bestSession}</span>
-            <span className={`${styles.monthStatValue} profit-positive`}>
-              {formatCurrency(thisMonthStats.best, currency, true)}
+            <span
+              className={`${styles.monthStatValue} ${
+                thisMonthStats.count > 0 ? getProfitClass(thisMonthStats.best) : 'profit-neutral'
+              }`}
+            >
+              {thisMonthStats.count > 0
+                ? formatCurrency(thisMonthStats.best, currency, true)
+                : '—'}
             </span>
           </div>
           <div className={styles.monthStat}>
             <span className={styles.monthStatLabel}>{t.dashboard.worstSession}</span>
-            <span className={`${styles.monthStatValue} profit-negative`}>
-              {formatCurrency(thisMonthStats.worst, currency, true)}
+            <span
+              className={`${styles.monthStatValue} ${
+                thisMonthStats.count > 0 ? getProfitClass(thisMonthStats.worst) : 'profit-neutral'
+              }`}
+            >
+              {thisMonthStats.count > 0
+                ? formatCurrency(thisMonthStats.worst, currency, true)
+                : '—'}
             </span>
           </div>
         </div>

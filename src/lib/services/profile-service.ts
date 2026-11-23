@@ -1,135 +1,257 @@
 import { supabase } from '../supabase';
-import type { PlayerProfile, PlayerStats, AppSettings } from '@/types';
+import type {
+  PlayerProfile,
+  PlayerPrivacySettings,
+  PlayerStats,
+  AppSettings,
+  Currency,
+} from '@/types';
 
-const DEFAULT_PRIVACY = {
-  showProfit: true,
+/**
+ * Default privacy posture (GDPR Art. 25 Privacy-by-Default):
+ * The 4 sensitive monetary metrics default to `false` (opt-in);
+ * non-monetary performance/volume toggles default to `true`.
+ */
+export const DEFAULT_PRIVACY: PlayerPrivacySettings = {
+  showProfit: false,
   showROI: true,
   showITM: true,
   showVolume: true,
-  showAvgBuyIn: true,
-  showHourlyRate: true,
-  showBiggestWin: true,
+  showAvgBuyIn: false,
+  showHourlyRate: false,
+  showBiggestWin: false,
   showCurrentStreak: true,
   autoShareGoals: false,
 };
 
-function mapProfileRow(data: Record<string, unknown>, isCurrentUser: boolean): PlayerProfile {
-  const rawPrivacy = (data.privacy as Record<string, unknown>) || {};
+const PUBLIC_PROFILE_COLUMNS =
+  'id, username, display_name, avatar_url, bio, country, years_playing, primary_game_type, preferred_stakes, platforms, achievements, display_currency, created_at';
+
+function normalizePrivacy(raw?: Record<string, unknown> | null): PlayerPrivacySettings {
+  const p = raw || {};
   return {
-    id: String(data.id),
-    username: String(data.username || ''),
-    displayName: String(data.display_name || ''),
-    avatar: String(data.avatar_url || ''),
-    bio: String(data.bio || ''),
-    country: String(data.country || ''),
-    yearsPlaying: Number(data.years_playing || 0),
-    primaryGameType: (data.primary_game_type as PlayerProfile['primaryGameType']) || 'mtt',
-    preferredStakes: String(data.preferred_stakes || ''),
-    platforms: (data.platforms as PlayerProfile['platforms']) || [],
-    joinedAt: String(data.created_at || new Date().toISOString()),
-    privacy: {
-      showProfit: Boolean(rawPrivacy.showProfit ?? DEFAULT_PRIVACY.showProfit),
-      showROI: Boolean(rawPrivacy.showROI ?? DEFAULT_PRIVACY.showROI),
-      showITM: Boolean(rawPrivacy.showITM ?? DEFAULT_PRIVACY.showITM),
-      showVolume: Boolean(rawPrivacy.showVolume ?? DEFAULT_PRIVACY.showVolume),
-      showAvgBuyIn: Boolean(rawPrivacy.showAvgBuyIn ?? DEFAULT_PRIVACY.showAvgBuyIn),
-      showHourlyRate: Boolean(rawPrivacy.showHourlyRate ?? DEFAULT_PRIVACY.showHourlyRate),
-      showBiggestWin: Boolean(rawPrivacy.showBiggestWin ?? DEFAULT_PRIVACY.showBiggestWin),
-      showCurrentStreak: Boolean(rawPrivacy.showCurrentStreak ?? DEFAULT_PRIVACY.showCurrentStreak),
-      autoShareGoals: Boolean(rawPrivacy.autoShareGoals ?? DEFAULT_PRIVACY.autoShareGoals),
-    },
-    preferences: (data.preferences as Partial<AppSettings>) || undefined,
-    achievements: (data.achievements as string[]) || [],
-    demoStatus: (data.demo_status as PlayerProfile['demoStatus']) || 'uninitialized',
+    showProfit: Boolean(p.showProfit ?? DEFAULT_PRIVACY.showProfit),
+    showROI: Boolean(p.showROI ?? DEFAULT_PRIVACY.showROI),
+    showITM: Boolean(p.showITM ?? DEFAULT_PRIVACY.showITM),
+    showVolume: Boolean(p.showVolume ?? DEFAULT_PRIVACY.showVolume),
+    showAvgBuyIn: Boolean(p.showAvgBuyIn ?? DEFAULT_PRIVACY.showAvgBuyIn),
+    showHourlyRate: Boolean(p.showHourlyRate ?? DEFAULT_PRIVACY.showHourlyRate),
+    showBiggestWin: Boolean(p.showBiggestWin ?? DEFAULT_PRIVACY.showBiggestWin),
+    showCurrentStreak: Boolean(p.showCurrentStreak ?? DEFAULT_PRIVACY.showCurrentStreak),
+    autoShareGoals: Boolean(p.autoShareGoals ?? DEFAULT_PRIVACY.autoShareGoals),
+  };
+}
+
+function normalizeCurrency(raw: unknown): Currency {
+  return raw === 'USD' || raw === 'GBP' || raw === 'EUR' ? raw : 'EUR';
+}
+
+function mapProfileRow(
+  publicRow: Record<string, unknown>,
+  isCurrentUser: boolean,
+  privateRow?: Record<string, unknown> | null,
+): PlayerProfile {
+  const rawPrefs = (privateRow?.preferences as Partial<AppSettings> | undefined) ?? undefined;
+  const rawDates = (privateRow?.achievement_dates as Record<string, string> | undefined) ?? undefined;
+
+  return {
+    id: String(publicRow.id),
+    username: String(publicRow.username || ''),
+    displayName: String(publicRow.display_name || ''),
+    avatar: String(publicRow.avatar_url || ''),
+    bio: String(publicRow.bio || ''),
+    country: String(publicRow.country || ''),
+    yearsPlaying: Number(publicRow.years_playing || 0),
+    primaryGameType: (publicRow.primary_game_type as PlayerProfile['primaryGameType']) || 'mtt',
+    preferredStakes: String(publicRow.preferred_stakes || ''),
+    platforms: (publicRow.platforms as PlayerProfile['platforms']) || [],
+    joinedAt: String(publicRow.created_at || new Date().toISOString()),
+    displayCurrency: normalizeCurrency(publicRow.display_currency ?? rawPrefs?.currency),
+    privacy: normalizePrivacy((privateRow?.privacy as Record<string, unknown> | null) ?? null),
+    preferences: isCurrentUser ? rawPrefs : undefined,
+    achievements: (publicRow.achievements as string[]) || [],
+    achievementDates: isCurrentUser ? rawDates || {} : undefined,
+    demoStatus: isCurrentUser
+      ? ((privateRow?.demo_status as PlayerProfile['demoStatus']) || 'uninitialized')
+      : undefined,
     isCurrentUser,
   };
 }
 
 /**
- * Service for managing user profiles and settings via Supabase.
+ * Service for managing user profiles, private config (`user_private_config`),
+ * achievements, and public player discovery via Supabase.
  */
 export const profileService = {
-  async getProfile(id: string): Promise<PlayerProfile | null> {
-    const { data, error } = await supabase
-      .from('profiles')
-      .select('*')
-      .eq('id', id)
-      .single();
+  /**
+   * Fetches the authenticated user's public profile and `user_private_config` in parallel.
+   */
+  async getOwnProfile(id: string): Promise<PlayerProfile | null> {
+    const [pubRes, privRes] = await Promise.all([
+      supabase.from('profiles').select(PUBLIC_PROFILE_COLUMNS).eq('id', id).maybeSingle(),
+      supabase
+        .from('user_private_config')
+        .select('preferences, privacy, demo_status, achievement_dates')
+        .eq('user_id', id)
+        .maybeSingle(),
+    ]);
 
-    if (error || !data) return null;
-    return mapProfileRow(data as Record<string, unknown>, true);
+    if (pubRes.error) throw pubRes.error;
+    if (!pubRes.data) return null;
+    if (privRes.error) throw privRes.error;
+
+    return mapProfileRow(
+      pubRes.data as unknown as Record<string, unknown>,
+      true,
+      (privRes.data as unknown as Record<string, unknown> | null) ?? null,
+    );
   },
 
-  async updateProfile(id: string, updates: Partial<PlayerProfile>): Promise<void> {
-    const dbUpdates: Record<string, unknown> = { updated_at: new Date().toISOString() };
-    if (updates.username !== undefined) dbUpdates.username = updates.username;
-    if (updates.displayName !== undefined) dbUpdates.display_name = updates.displayName;
-    if (updates.avatar !== undefined) dbUpdates.avatar_url = updates.avatar;
-    if (updates.bio !== undefined) dbUpdates.bio = updates.bio;
-    if (updates.country !== undefined) dbUpdates.country = updates.country;
-    if (updates.yearsPlaying !== undefined) dbUpdates.years_playing = updates.yearsPlaying;
-    if (updates.primaryGameType !== undefined) dbUpdates.primary_game_type = updates.primaryGameType;
-    if (updates.preferredStakes !== undefined) dbUpdates.preferred_stakes = updates.preferredStakes;
-    if (updates.platforms !== undefined) dbUpdates.platforms = updates.platforms;
-    if (updates.privacy !== undefined) dbUpdates.privacy = updates.privacy;
-    if (updates.preferences !== undefined) dbUpdates.preferences = updates.preferences;
-    if (updates.achievements !== undefined) dbUpdates.achievements = updates.achievements;
-    if (updates.demoStatus !== undefined) dbUpdates.demo_status = updates.demoStatus;
-
-    const { error } = await supabase
-      .from('profiles')
-      .update(dbUpdates)
-      .eq('id', id);
-
-    if (error) throw error;
+  /** Backward-compatible alias for `getOwnProfile`. */
+  async getProfile(id: string): Promise<PlayerProfile | null> {
+    return this.getOwnProfile(id);
   },
 
   /**
-   * Searches public profiles safely, stripping PostgREST `.or()` metacharacters.
+   * Updates public profile fields (`profiles`) and/or private settings (`user_private_config`).
+   * Runs `profiles` update first so username uniqueness failures never leave partial private writes.
+   * Note: `achievements` and `demoStatus` are trigger-protected and must use dedicated RPCs.
+   */
+  async updateProfile(id: string, updates: Partial<PlayerProfile>): Promise<void> {
+    const nowIso = new Date().toISOString();
+
+    const publicUpdates: Record<string, unknown> = {};
+    if (updates.username !== undefined) publicUpdates.username = updates.username;
+    if (updates.displayName !== undefined) publicUpdates.display_name = updates.displayName;
+    if (updates.avatar !== undefined) publicUpdates.avatar_url = updates.avatar;
+    if (updates.bio !== undefined) publicUpdates.bio = updates.bio;
+    if (updates.country !== undefined) publicUpdates.country = updates.country;
+    if (updates.yearsPlaying !== undefined) publicUpdates.years_playing = updates.yearsPlaying;
+    if (updates.primaryGameType !== undefined) {
+      publicUpdates.primary_game_type = updates.primaryGameType;
+    }
+    if (updates.preferredStakes !== undefined) {
+      publicUpdates.preferred_stakes = updates.preferredStakes;
+    }
+    if (updates.platforms !== undefined) publicUpdates.platforms = updates.platforms;
+    if (updates.displayCurrency !== undefined) {
+      publicUpdates.display_currency = updates.displayCurrency;
+    } else if (updates.preferences?.currency !== undefined) {
+      publicUpdates.display_currency = updates.preferences.currency;
+    }
+
+    if (Object.keys(publicUpdates).length > 0) {
+      publicUpdates.updated_at = nowIso;
+      const { error } = await supabase.from('profiles').update(publicUpdates).eq('id', id);
+      if (error) throw error;
+    }
+
+    const privateUpdates: Record<string, unknown> = {};
+    if (updates.privacy !== undefined) privateUpdates.privacy = updates.privacy;
+    if (updates.preferences !== undefined) privateUpdates.preferences = updates.preferences;
+
+    if (Object.keys(privateUpdates).length > 0) {
+      privateUpdates.updated_at = nowIso;
+      const { error } = await supabase
+        .from('user_private_config')
+        .update(privateUpdates)
+        .eq('user_id', id);
+      if (error) throw error;
+    }
+  },
+
+  /**
+   * Monotonically unlocks achievements via the server-validated `unlock_user_achievements` RPC
+   * and returns the authoritative unlocked list + per-achievement ISO timestamps.
+   */
+  async unlockAchievements(
+    ids: string[],
+  ): Promise<{ achievements: string[]; achievementDates: Record<string, string> }> {
+    if (ids.length === 0) {
+      return { achievements: [], achievementDates: {} };
+    }
+
+    const { data, error } = await supabase.rpc('unlock_user_achievements', {
+      p_ids: ids,
+    });
+
+    if (error) throw error;
+
+    const payload = (data || {}) as {
+      achievements?: string[];
+      achievementDates?: Record<string, string>;
+      achievement_dates?: Record<string, string>;
+    };
+
+    return {
+      achievements: Array.isArray(payload.achievements) ? payload.achievements : [],
+      achievementDates: payload.achievementDates ?? payload.achievement_dates ?? {},
+    };
+  },
+
+  /**
+   * Searches public profiles safely (only explicit public columns, escapes `_` LIKE wildcards,
+   * strips PostgREST `.or()` metacharacters; active demo users are excluded by RLS).
    */
   async searchPlayers(query: string): Promise<PlayerProfile[]> {
-    const safeQuery = query.trim().replace(/[,()%*\\]/g, '');
-    let req = supabase.from('profiles').select('*');
+    const safeQuery = query
+      .trim()
+      .replace(/[,()%*\\]/g, '')
+      .replace(/_/g, '\\_');
+
+    let req = supabase.from('profiles').select(PUBLIC_PROFILE_COLUMNS);
     if (safeQuery) {
       req = req.or(`username.ilike.%${safeQuery}%,display_name.ilike.%${safeQuery}%`);
     }
     const { data, error } = await req.order('created_at', { ascending: false }).limit(30);
 
-    if (error || !data) return [];
-    return data.map(d => mapProfileRow(d as Record<string, unknown>, false));
+    if (error) throw error;
+    if (!data) return [];
+
+    return data.map((d) => mapProfileRow(d as unknown as Record<string, unknown>, false));
   },
 
-  async fetchPublicProfile(id: string): Promise<{ profile: PlayerProfile; stats: Partial<PlayerStats> | null } | null> {
-    const profile = await this.getProfile(id);
-    if (!profile) return null;
+  /**
+   * Fetches another player's public profile and privacy-masked stats in parallel.
+   */
+  async fetchPublicProfile(
+    id: string,
+  ): Promise<{ profile: PlayerProfile; stats: Partial<PlayerStats> | null } | null> {
+    const [pubRes, statsRes] = await Promise.all([
+      supabase.from('profiles').select(PUBLIC_PROFILE_COLUMNS).eq('id', id).maybeSingle(),
+      supabase.rpc('get_player_public_stats', { target_user_id: id }),
+    ]);
 
-    try {
-      const { data, error } = await supabase.rpc('get_player_public_stats', { target_user_id: id });
+    if (pubRes.error || !pubRes.data) return null;
 
-      if (error) {
-        console.error('Error fetching public stats:', error);
-        return { profile: { ...profile, isCurrentUser: false }, stats: null };
-      }
+    const profile = mapProfileRow(pubRes.data as unknown as Record<string, unknown>, false);
 
-      const stats: Partial<PlayerStats> | null = data ? {
-        totalProfit: data.totalProfit,
-        totalSessions: data.totalSessions,
-        totalTournaments: data.totalTournaments,
-        roi: data.roi,
-        itm: data.itm,
-        avgBuyIn: data.avgBuyIn,
-        hourlyRate: data.hourlyRate,
-        biggestWin: data.biggestWin,
-        currentStreak: data.currentStreak,
-      } : null;
-
-      return {
-        profile: { ...profile, achievements: profile.achievements || [], isCurrentUser: false },
-        stats,
-      };
-    } catch (err) {
-      console.error('Unexpected error fetching public stats:', err);
-      return { profile: { ...profile, isCurrentUser: false }, stats: null };
+    if (statsRes.error) {
+      console.error('Error fetching public stats:', statsRes.error);
+      return { profile, stats: null };
     }
+
+    const raw = statsRes.data as Record<string, unknown> | null;
+    const toOptionalNumber = (v: unknown): number | undefined =>
+      v !== null && v !== undefined && Number.isFinite(Number(v)) ? Number(v) : undefined;
+
+    const stats: Partial<PlayerStats> | null = raw
+      ? {
+          totalProfit: toOptionalNumber(raw.totalProfit),
+          totalSessions: toOptionalNumber(raw.totalSessions),
+          totalTournaments: toOptionalNumber(raw.totalTournaments),
+          roi: toOptionalNumber(raw.roi),
+          itm: toOptionalNumber(raw.itm),
+          avgBuyIn: toOptionalNumber(raw.avgBuyIn),
+          hourlyRate: toOptionalNumber(raw.hourlyRate),
+          biggestWin: toOptionalNumber(raw.biggestWin),
+          currentStreak: toOptionalNumber(raw.currentStreak),
+        }
+      : null;
+
+    return {
+      profile: { ...profile, achievements: profile.achievements || [], isCurrentUser: false },
+      stats,
+    };
   },
 };

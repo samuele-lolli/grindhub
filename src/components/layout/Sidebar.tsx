@@ -2,7 +2,7 @@
 
 import React from 'react';
 import Link from 'next/link';
-import { usePathname } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
 import {
   LayoutDashboard,
   Wallet,
@@ -17,12 +17,14 @@ import {
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { useProfileStore } from '@/stores/profile-store';
+import { useSettingsStore } from '@/stores/settings-store';
 import { useI18n } from '@/i18n';
 import { Avatar } from '@/components/ui/Avatar';
 import styles from './Sidebar.module.css';
 
 export function Sidebar() {
   const pathname = usePathname();
+  const router = useRouter();
   const { t } = useI18n();
   const profile = useProfileStore((s) => s.profile);
 
@@ -36,6 +38,17 @@ export function Sidebar() {
     { href: '/goals', icon: Target, label: t.nav.goals },
     { href: '/settings', icon: Settings, label: t.nav.settings },
   ];
+
+  const handleLogout = async () => {
+    try {
+      const { error } = await supabase.auth.signOut();
+      if (error) throw error;
+    } catch {
+      await supabase.auth.signOut({ scope: 'local' }).catch(() => undefined);
+    }
+    useSettingsStore.getState().resetSettings();
+    router.replace('/login');
+  };
 
   return (
     <aside className={styles.sidebar}>
@@ -67,17 +80,21 @@ export function Sidebar() {
       </div>
 
       <div className={styles.userSection}>
-        <div className={styles.userAvatarWrap}>
-          <Avatar name={profile?.displayName || t.nav.userFallback} src={profile?.avatar} size="md" />
-        </div>
-        <div className={styles.userInfo}>
-          <span className={styles.userName}>{profile?.displayName || t.profile.settingUp}</span>
-          <span className={styles.userTag}>@{profile?.username || t.nav.guestTag}</span>
-        </div>
-        <button 
-          onClick={() => supabase.auth.signOut()} 
+        <Link href="/profile" className={styles.userProfileLink} title={t.nav.profile}>
+          <div className={styles.userAvatarWrap}>
+            <Avatar name={profile?.displayName || t.nav.userFallback} src={profile?.avatar} size="md" />
+          </div>
+          <div className={styles.userInfo}>
+            <span className={styles.userName}>{profile?.displayName || t.profile.settingUp}</span>
+            <span className={styles.userTag}>@{profile?.username || t.nav.guestTag}</span>
+          </div>
+        </Link>
+        <button
+          type="button"
+          onClick={handleLogout}
           className={styles.logoutBtn}
           title={t.nav.logout}
+          aria-label={t.nav.logout}
         >
           <LogOut size={18} />
         </button>

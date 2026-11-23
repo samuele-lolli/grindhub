@@ -6,11 +6,12 @@ import { RefreshCw, Home, AlertOctagon } from 'lucide-react';
 import { useI18n } from '@/i18n';
 
 interface ErrorProps {
-  error: Error & { digest?: string };
+  error: unknown;
+  retry?: () => void;
   reset: () => void;
 }
 
-export default function ErrorPage({ error, reset }: ErrorProps) {
+export default function ErrorPage({ error, retry, reset }: ErrorProps) {
   const { t } = useI18n();
 
   useEffect(() => {
@@ -18,7 +19,19 @@ export default function ErrorPage({ error, reset }: ErrorProps) {
   }, [error]);
 
   const errorMessage =
-    error instanceof Error ? error.message : typeof error === 'string' ? error : 'An unexpected error occurred.';
+    error instanceof Error
+      ? error.message
+      : typeof error === 'string'
+        ? error
+        : 'An unexpected error occurred.';
+
+  const handleRecover = () => {
+    if (typeof retry === 'function') {
+      retry();
+    } else {
+      reset();
+    }
+  };
 
   return (
     <div
@@ -111,7 +124,7 @@ export default function ErrorPage({ error, reset }: ErrorProps) {
         >
           <button
             type="button"
-            onClick={() => reset()}
+            onClick={handleRecover}
             style={{
               display: 'inline-flex',
               alignItems: 'center',
@@ -156,4 +169,3 @@ export default function ErrorPage({ error, reset }: ErrorProps) {
     </div>
   );
 }
-

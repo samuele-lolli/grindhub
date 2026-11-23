@@ -3,25 +3,46 @@ import type { Goal, GoalType, GoalStatus } from '@/types';
 
 /**
  * Service for managing user goals via Supabase.
- * Connects directly to the 'goals' table.
+ * Connects directly to the `goals` table.
  */
 export const goalsService = {
   /**
-   * Retrieves all goals for a specific user.
-   * @param userId - The UUID of the user.
-   * @returns A promise resolving to an array of Goal objects.
+   * Retrieves all goals for a specific user (paginated to prevent silent 1,000-row caps).
    */
   async fetchGoals(userId: string): Promise<Goal[]> {
-    const { data, error } = await supabase
-      .from('goals')
-      .select('*')
-      .eq('user_id', userId)
-      .order('created_at', { ascending: false });
+    const PAGE_SIZE = 1000;
+    const allRows: {
+      id: string;
+      title: string;
+      description: string | null;
+      type: string;
+      target_value: number | string;
+      current_value: number | string;
+      deadline: string | null;
+      status: string;
+      created_at: string;
+      completed_at: string | null;
+    }[] = [];
+    let from = 0;
 
-    if (error) throw error;
-    if (!data) return [];
+    while (true) {
+      const { data, error } = await supabase
+        .from('goals')
+        .select('*')
+        .eq('user_id', userId)
+        .order('created_at', { ascending: false })
+        .order('id', { ascending: false })
+        .range(from, from + PAGE_SIZE - 1);
 
-    return data.map(d => ({
+      if (error) throw error;
+      if (!data || data.length === 0) break;
+
+      allRows.push(...data);
+      if (data.length < PAGE_SIZE) break;
+      from += PAGE_SIZE;
+    }
+
+    return allRows.map((d) => ({
       id: d.id,
       title: d.title,
       description: d.description || '',
@@ -31,17 +52,18 @@ export const goalsService = {
       deadline: d.deadline || '',
       status: d.status as GoalStatus,
       createdAt: d.created_at,
-      completedAt: d.completed_at || undefined,
+      completedAt: d.completed_at ?? null,
     }));
   },
 
   /**
-   * Creates a new goal for a user.
-   * @param userId - The UUID of the user owning the goal.
-   * @param goal - The details of the goal to create.
-   * @returns A promise resolving to the created Goal.
+   * Creates a new goal for a user. Lets PostgreSQL `DEFAULT NOW()` set `created_at`
+   * so client clock skew never breaks period filtering.
    */
-  async createGoal(userId: string, goal: Omit<Goal, 'id' | 'createdAt' | 'completedAt'>): Promise<Goal> {
+  async createGoal(
+    userId: string,
+    goal: Omit<Goal, 'id' | 'createdAt' | 'completedAt'>,
+  ): Promise<Goal> {
     const { data, error } = await supabase
       .from('goals')
       .insert({
@@ -53,7 +75,6 @@ export const goalsService = {
         current_value: goal.currentValue,
         deadline: goal.deadline || null,
         status: goal.status,
-        created_at: new Date().toISOString(),
       })
       .select()
       .single();
@@ -70,14 +91,12 @@ export const goalsService = {
       deadline: data.deadline || '',
       status: data.status as GoalStatus,
       createdAt: data.created_at,
-      completedAt: data.completed_at || undefined,
+      completedAt: data.completed_at ?? null,
     };
   },
 
   /**
-   * Updates an existing goal. This can be used to increment progress or change goal status.
-   * @param id - The UUID of the goal.
-   * @param updates - Partial Goal object containing the fields to update.
+   * Updates an existing goal. Supports explicitly clearing `completed_at` via `completedAt: null`.
    */
   async updateGoal(id: string, updates: Partial<Goal>): Promise<void> {
     const dbUpdates: Record<string, string | number | null> = {};
@@ -88,7 +107,11 @@ export const goalsService = {
     if (updates.currentValue !== undefined) dbUpdates.current_value = updates.currentValue;
     if (updates.deadline !== undefined) dbUpdates.deadline = updates.deadline || null;
     if (updates.status !== undefined) dbUpdates.status = updates.status;
-    if (updates.completedAt !== undefined) dbUpdates.completed_at = updates.completedAt || null;
+    if ('completedAt' in updates) {
+      dbUpdates.completed_at = updates.completedAt ? updates.completedAt : null;
+    }
+
+    if (Object.keys(dbUpdates).length === 0) return;
 
     const { error } = await supabase
       .from('goals')
@@ -100,7 +123,6 @@ export const goalsService = {
 
   /**
    * Permanently deletes a goal.
-   * @param id - The UUID of the goal to delete.
    */
   async deleteGoal(id: string): Promise<void> {
     const { error } = await supabase
@@ -109,5 +131,5 @@ export const goalsService = {
       .eq('id', id);
 
     if (error) throw error;
-  }
+  },
 };

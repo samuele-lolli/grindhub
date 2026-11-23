@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useMemo, useEffect, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Chart as ChartJS,
   CategoryScale,
@@ -20,6 +21,7 @@ import {
   ArrowUpRight,
   ArrowDownRight,
   ArrowRightLeft,
+  RefreshCw,
   CreditCard,
   X,
   Building2,
@@ -28,6 +30,7 @@ import {
   Link2,
   Download,
   Loader2,
+  Search,
 } from 'lucide-react';
 import { useBankrollStore } from '@/stores/bankroll-store';
 import { useSessionStore } from '@/stores/session-store';
@@ -40,7 +43,9 @@ import {
   formatCurrency,
   formatDate,
   getBankrollHealth,
+  getProfitClass,
   platformLabels,
+  getPlatformLabel,
   cn,
   isoToDateInput,
   downloadCsv,
@@ -51,14 +56,29 @@ import type { Platform, BankrollCategory, TimeFilter } from '@/types';
 import styles from './page.module.css';
 
 const CHART_PERIOD_IDS: TimeFilter[] = ['7d', '30d', '90d', '1y', 'all'];
+const DONUT_PALETTE = [
+  '#00d2ff',
+  '#9d5cff',
+  '#ffb800',
+  '#00e599',
+  '#ff3b5c',
+  '#ec4899',
+  '#06b6d4',
+  '#6366f1',
+  '#14b8a6',
+  '#f97316',
+  '#84cc16',
+  '#a855f7',
+];
+
 const getTodayDateInput = () => format(new Date(), 'yyyy-MM-dd');
 const resolveTxIsoDate = (dateInput: string) =>
-  !dateInput || dateInput === getTodayDateInput()
-    ? new Date().toISOString()
-    : `${dateInput}T12:00:00.000Z`;
+  !dateInput ? new Date().toISOString() : `${dateInput}T12:00:00.000Z`;
 
 const Line = dynamic(() => import('react-chartjs-2').then((mod) => mod.Line), { ssr: false });
-const Doughnut = dynamic(() => import('react-chartjs-2').then((mod) => mod.Doughnut), { ssr: false });
+const Doughnut = dynamic(() => import('react-chartjs-2').then((mod) => mod.Doughnut), {
+  ssr: false,
+});
 
 ChartJS.register(
   CategoryScale,
@@ -68,7 +88,7 @@ ChartJS.register(
   ArcElement,
   Tooltip,
   Legend,
-  Filler
+  Filler,
 );
 
 const categoryIcons: Record<string, React.ReactNode> = {
@@ -94,16 +114,19 @@ export default function BankrollPage() {
   const sessions = useSessionStore((s) => s.sessions);
   const settings = useSettingsStore((s) => s.settings);
   const currency = settings?.currency || 'EUR';
-  const currencySymbol = currency === 'USD' ? '$' : currency === 'GBP' ? '£' : '€';
   const stats = useMemo(() => getStats(sessions), [getStats, sessions]);
 
+  const [mounted, setMounted] = useState(false);
+  const [isMobileViewport, setIsMobileViewport] = useState(false);
   const [showTxModal, setShowTxModal] = useState(false);
   const [showAccModal, setShowAccModal] = useState(false);
   const [showTransferModal, setShowTransferModal] = useState(false);
   const [showSyncModal, setShowSyncModal] = useState(false);
   const [deleteAccConfirmId, setDeleteAccConfirmId] = useState<string | null>(null);
+  const [confirmDeleteTxId, setConfirmDeleteTxId] = useState<string | null>(null);
   const [txFilter, setTxFilter] = useState<'all' | 'sessions' | 'cashflow' | 'transfers'>('all');
   const [accountFilter, setAccountFilter] = useState<string>('all');
+  const [ledgerSearch, setLedgerSearch] = useState('');
   const [chartPeriod, setChartPeriod] = useState<TimeFilter>('all');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [reversingTxId, setReversingTxId] = useState<string | null>(null);
@@ -129,20 +152,38 @@ export default function BankrollPage() {
     notes: '',
   });
 
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setMounted(true);
+    const updateViewport = () => {
+      setIsMobileViewport(window.innerWidth < 640);
+    };
+    updateViewport();
+    window.addEventListener('resize', updateViewport);
+    return () => window.removeEventListener('resize', updateViewport);
+  }, []);
+
   const playableBankroll = useMemo(
-    () => accounts.filter((a) => a.category === 'poker_room').reduce((sum, a) => sum + a.balance, 0),
-    [accounts]
+    () =>
+      accounts
+        .filter((a) => a.category === 'poker_room')
+        .reduce((sum, a) => sum + a.balance, 0),
+    [accounts],
   );
   const totalPortfolio = useMemo(
     () => accounts.reduce((sum, a) => sum + a.balance, 0),
-    [accounts]
+    [accounts],
+  );
+  const hasPokerRooms = useMemo(
+    () => accounts.some((a) => a.category === 'poker_room'),
+    [accounts],
   );
   const health = useMemo(
-    () => getBankrollHealth(playableBankroll, stats.avgBuyIn, 'mtt'),
-    [playableBankroll, stats.avgBuyIn]
+    () => getBankrollHealth(playableBankroll, stats.avgBuyIn, 'mtt', hasPokerRooms),
+    [playableBankroll, stats.avgBuyIn, hasPokerRooms],
   );
 
-  // Cashflow & Staking KPI summary (excluding internal 2-leg transfers & Initial Balance baselines)
+  // Portfolio Cashflow KPI summary (excluding internal 2-leg transfers & Initial Balance baselines)
   const cashflowKpis = useMemo(() => {
     let externalDeposits = 0;
     let realLifeCashouts = 0;
@@ -150,13 +191,12 @@ export default function BankrollPage() {
     let netAdjustments = 0;
 
     transactions.forEach((tx) => {
-      const isLegacyTransfer = tx.notes?.includes('→') || tx.notes?.includes('←');
-      if (tx.type === 'transfer' || isLegacyTransfer) return;
+      if (tx.type === 'transfer' || tx.transferGroupId) return;
 
-      const isAdjustment = tx.type === 'adjustment' || tx.notes === 'Quick sync';
-      if (isAdjustment) {
+      const isInitialDeposit = tx.type === 'deposit' && tx.notes === 'Initial Balance';
+      if (tx.type === 'adjustment') {
         netAdjustments += tx.amount;
-      } else if (tx.type === 'deposit' && tx.notes !== 'Initial Balance') {
+      } else if (tx.type === 'deposit' && !isInitialDeposit) {
         externalDeposits += Math.abs(tx.amount);
       } else if (tx.type === 'withdrawal') {
         realLifeCashouts += Math.abs(tx.amount);
@@ -177,34 +217,42 @@ export default function BankrollPage() {
     healthy: 'var(--accent-green)',
     caution: 'var(--accent-gold)',
     danger: 'var(--accent-red)',
+    uncalibrated: 'rgba(255, 255, 255, 0.88)',
   };
   const healthLabels: Record<string, string> = {
     healthy: t.bankroll.healthy,
     caution: t.bankroll.caution,
     danger: t.bankroll.danger,
+    uncalibrated: t.bankroll.healthUncalibrated,
   };
   const healthDesc: Record<string, string> = {
     healthy: t.bankroll.healthyDesc,
     caution: t.bankroll.cautionDesc,
     danger: t.bankroll.dangerDesc,
+    uncalibrated: t.bankroll.healthUncalibratedDesc,
   };
 
+  // Handle Escape & body scroll lock for Bankroll's 3 inline modals (SyncBalancesModal handles its own via Modal.tsx)
   useEffect(() => {
+    const anyInlineModalOpen = showTxModal || showAccModal || showTransferModal;
+    if (!anyInlineModalOpen) return;
+
     const handleEsc = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !isSubmitting) {
         setShowTxModal(false);
         setShowAccModal(false);
         setShowTransferModal(false);
-        setShowSyncModal(false);
       }
     };
-    if (showTxModal || showAccModal || showTransferModal || showSyncModal) {
-      window.addEventListener('keydown', handleEsc);
-    }
-    return () => window.removeEventListener('keydown', handleEsc);
-  }, [showTxModal, showAccModal, showTransferModal, showSyncModal, isSubmitting]);
+    window.addEventListener('keydown', handleEsc);
+    document.body.style.overflow = 'hidden';
+    return () => {
+      window.removeEventListener('keydown', handleEsc);
+      document.body.style.overflow = '';
+    };
+  }, [showTxModal, showAccModal, showTransferModal, isSubmitting]);
 
-  // Historical Playable Bankroll Curve (Timezone-safe, Initial Balance anchored)
+  // Historical Playable Bankroll Curve
   const chartData = useMemo(() => {
     const curve = buildPlayableBankrollCurve(accounts, transactions, chartPeriod);
 
@@ -234,46 +282,121 @@ export default function BankrollPage() {
     };
   }, [transactions, accounts, chartPeriod]);
 
+  const positiveAccounts = useMemo(
+    () => accounts.filter((a) => a.balance > 0),
+    [accounts],
+  );
+
   const donutData = useMemo(() => {
-    const data = accounts.filter((a) => a.balance > 0);
     return {
-      labels: data.map((a) => a.name),
+      labels: positiveAccounts.map((a) => a.name),
       datasets: [
         {
-          data: data.map((a) => a.balance),
-          backgroundColor: [
-            '#00d2ff',
-            '#9d5cff',
-            '#ffb800',
-            '#00e599',
-            '#ff3b5c',
-            '#ec4899',
-            '#06b6d4',
-          ],
+          data: positiveAccounts.map((a) => a.balance),
+          backgroundColor: positiveAccounts.map((_, i) => DONUT_PALETTE[i % DONUT_PALETTE.length]),
           borderWidth: 0,
           hoverOffset: 4,
         },
       ],
     };
-  }, [accounts]);
+  }, [positiveAccounts]);
+
+  const donutOptions = useMemo(() => {
+    const totalPositive = positiveAccounts.reduce((sum, a) => sum + a.balance, 0);
+    return {
+      maintainAspectRatio: false,
+      cutout: '65%',
+      plugins: {
+        legend: {
+          position: (isMobileViewport ? 'bottom' : 'right') as 'bottom' | 'right',
+          labels: { color: '#94a3b8', usePointStyle: true, padding: 14 },
+        },
+        tooltip: {
+          backgroundColor: '#0c111e',
+          titleColor: '#f0f6fc',
+          bodyColor: '#cbd5e1',
+          padding: 12,
+          callbacks: {
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            label: (ctx: any) => {
+              const val = Number(ctx.raw || 0);
+              const pct = totalPositive > 0 ? ((val / totalPositive) * 100).toFixed(1) : '0.0';
+              return `${ctx.label}: ${formatCurrency(val, currency)} (${pct}%)`;
+            },
+          },
+        },
+      },
+    };
+  }, [positiveAccounts, isMobileViewport, currency]);
+
+  const selectedTxAccount = useMemo(
+    () => accounts.find((a) => a.id === txForm.accountId),
+    [accounts, txForm.accountId],
+  );
+  const selectedFromAccount = useMemo(
+    () => accounts.find((a) => a.id === transferForm.fromId),
+    [accounts, transferForm.fromId],
+  );
+
+  const isWithdrawalEmptyZeroBalance = useMemo(() => {
+    if (txForm.type !== 'withdrawal' || !selectedTxAccount) return false;
+    return txForm.amount.trim() === '' && Math.round(selectedTxAccount.balance * 100) <= 0;
+  }, [txForm.type, txForm.amount, selectedTxAccount]);
+
+  const isWithdrawalOverBalance = useMemo(() => {
+    if (txForm.type !== 'withdrawal' || !selectedTxAccount) return false;
+    if (txForm.amount.trim() === '') return false;
+    const amt = parseFloat(txForm.amount);
+    if (!Number.isFinite(amt)) return false;
+    return Math.round(amt * 100) > Math.round(selectedTxAccount.balance * 100);
+  }, [txForm.type, txForm.amount, selectedTxAccount]);
+
+  const isTransferEmptyZeroBalance = useMemo(() => {
+    if (!selectedFromAccount) return false;
+    return transferForm.amount.trim() === '' && Math.round(selectedFromAccount.balance * 100) <= 0;
+  }, [transferForm.amount, selectedFromAccount]);
+
+  const isTransferOverBalance = useMemo(() => {
+    if (!selectedFromAccount) return false;
+    if (transferForm.amount.trim() === '') return false;
+    const amt = parseFloat(transferForm.amount);
+    if (!Number.isFinite(amt)) return false;
+    return Math.round(amt * 100) > Math.round(selectedFromAccount.balance * 100);
+  }, [transferForm.amount, selectedFromAccount]);
 
   const handleAddTx = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (isSubmitting || !txForm.amount || !txForm.accountId) return;
+    const amt = parseFloat(txForm.amount);
+    const roundedCents = Number.isFinite(amt) ? Math.round(amt * 100) : 0;
+    if (
+      isSubmitting ||
+      !txForm.accountId ||
+      !Number.isFinite(amt) ||
+      roundedCents <= 0 ||
+      isWithdrawalOverBalance
+    ) {
+      return;
+    }
     setIsSubmitting(true);
     try {
       await addTransaction({
         type: txForm.type,
-        amount: parseFloat(txForm.amount),
+        amount: roundedCents / 100,
         accountId: txForm.accountId,
         date: resolveTxIsoDate(txForm.date),
-        notes: txForm.notes,
+        notes: txForm.notes.trim(),
       });
       toast.success(
-        txForm.type === 'deposit' ? t.bankroll.depositSavedToast : t.bankroll.withdrawalSavedToast
+        txForm.type === 'deposit' ? t.bankroll.depositSavedToast : t.bankroll.withdrawalSavedToast,
       );
       setShowTxModal(false);
-      setTxForm({ type: 'deposit', amount: '', accountId: '', date: getTodayDateInput(), notes: '' });
+      setTxForm({
+        type: 'deposit',
+        amount: '',
+        accountId: '',
+        date: getTodayDateInput(),
+        notes: '',
+      });
     } catch {
       toast.error(t.bankroll.txErrorToast);
     } finally {
@@ -283,20 +406,34 @@ export default function BankrollPage() {
 
   const handleAddAcc = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (isSubmitting || accForm.balance === '' || !accForm.name.trim()) return;
+    const initialBal = parseFloat(accForm.balance);
+    if (
+      isSubmitting ||
+      accForm.balance === '' ||
+      !Number.isFinite(initialBal) ||
+      initialBal < 0 ||
+      !accForm.name.trim()
+    ) {
+      return;
+    }
     setIsSubmitting(true);
     try {
       const trimmedName = accForm.name.trim();
       await addAccount({
         platform: accForm.category === 'poker_room' ? accForm.platform : 'other',
         name: trimmedName,
-        balance: parseFloat(accForm.balance) || 0,
+        balance: Math.round(initialBal * 100) / 100,
         currency,
         category: accForm.category,
       });
       toast.success(formatMessage('bankroll.accountCreatedToast', { name: trimmedName }));
       setShowAccModal(false);
-      setAccForm({ platform: 'pokerstars', name: 'PokerStars', balance: '', category: 'poker_room' });
+      setAccForm({
+        platform: 'pokerstars',
+        name: 'PokerStars',
+        balance: '',
+        category: 'poker_room',
+      });
     } catch {
       toast.error(t.bankroll.txErrorToast);
     } finally {
@@ -306,23 +443,28 @@ export default function BankrollPage() {
 
   const handleTransfer = async (e: React.FormEvent) => {
     e.preventDefault();
+    const amt = parseFloat(transferForm.amount);
+    const roundedCents = Number.isFinite(amt) ? Math.round(amt * 100) : 0;
     if (
       isSubmitting ||
-      !transferForm.amount ||
+      !Number.isFinite(amt) ||
+      roundedCents <= 0 ||
       !transferForm.fromId ||
       !transferForm.toId ||
-      transferForm.fromId === transferForm.toId
-    )
+      transferForm.fromId === transferForm.toId ||
+      isTransferOverBalance
+    ) {
       return;
+    }
 
     setIsSubmitting(true);
     try {
       await transferFunds(
         transferForm.fromId,
         transferForm.toId,
-        parseFloat(transferForm.amount),
-        transferForm.notes || 'Internal Transfer',
-        resolveTxIsoDate(transferForm.date)
+        roundedCents / 100,
+        transferForm.notes.trim() || t.bankroll.internalTransfer,
+        resolveTxIsoDate(transferForm.date),
       );
       toast.success(t.bankroll.transferSavedToast);
       setShowTransferModal(false);
@@ -354,6 +496,7 @@ export default function BankrollPage() {
     setReversingTxId(id);
     try {
       await deleteTransaction(id);
+      setConfirmDeleteTxId(null);
       toast.info(t.bankroll.txReversedToast);
     } catch {
       toast.error(t.bankroll.txErrorToast);
@@ -364,6 +507,9 @@ export default function BankrollPage() {
 
   const [visibleTxCount, setVisibleTxCount] = useState(12);
   const sortedTx = useMemo(() => {
+    const accountNameById = new Map(accounts.map((a) => [a.id, a.name]));
+    const q = ledgerSearch.trim().toLowerCase();
+
     const allSorted = [...transactions].sort((a, b) => {
       const d = new Date(b.date).getTime() - new Date(a.date).getTime();
       return d !== 0
@@ -373,17 +519,45 @@ export default function BankrollPage() {
 
     return allSorted.filter((tx) => {
       if (accountFilter !== 'all' && tx.accountId !== accountFilter) return false;
-      if (txFilter === 'all') return true;
-      const isTransfer =
-        tx.type === 'transfer' || tx.notes?.includes('→') || tx.notes?.includes('←');
-      const isAdjustment = tx.type === 'adjustment' || tx.notes === 'Quick sync';
-      if (txFilter === 'transfers') return isTransfer;
-      if (txFilter === 'sessions') return tx.type === 'session_result' && !isAdjustment;
-      if (txFilter === 'cashflow')
-        return !isTransfer && (tx.type === 'deposit' || tx.type === 'withdrawal' || isAdjustment);
+      const isTransfer = tx.type === 'transfer' || Boolean(tx.transferGroupId);
+      const isAdjustment = tx.type === 'adjustment';
+      if (txFilter === 'transfers' && !isTransfer) return false;
+      if (txFilter === 'sessions' && tx.type !== 'session_result') return false;
+      if (
+        txFilter === 'cashflow' &&
+        (isTransfer || (tx.type !== 'deposit' && tx.type !== 'withdrawal' && !isAdjustment))
+      ) {
+        return false;
+      }
+
+      if (q) {
+        const accName = (accountNameById.get(tx.accountId) || t.bankroll.accountFallback).toLowerCase();
+        const notes = (tx.notes || '').toLowerCase();
+        const rawDate = isoToDateInput(tx.date).toLowerCase();
+        const formattedDate = formatDate(tx.date, locale).toLowerCase();
+        const isInitialDeposit = tx.type === 'deposit' && tx.notes === 'Initial Balance';
+        let txLabel = t.bankroll.sessionResultLabel;
+        if (isInitialDeposit) txLabel = t.bankroll.initialBalanceLabel;
+        else if (isAdjustment) txLabel = t.bankroll.quickSyncAdjLabel;
+        else if (tx.type === 'deposit') txLabel = t.bankroll.depositLabel;
+        else if (tx.type === 'withdrawal') txLabel = t.bankroll.withdrawalLabel;
+        if (isTransfer) txLabel = t.bankroll.transferLabel;
+
+        if (
+          !accName.includes(q) &&
+          !notes.includes(q) &&
+          !rawDate.includes(q) &&
+          !formattedDate.includes(q) &&
+          !tx.type.toLowerCase().includes(q) &&
+          !txLabel.toLowerCase().includes(q)
+        ) {
+          return false;
+        }
+      }
+
       return true;
     });
-  }, [transactions, txFilter, accountFilter]);
+  }, [transactions, accounts, txFilter, accountFilter, ledgerSearch, locale, t.bankroll]);
 
   const visibleTx = useMemo(() => sortedTx.slice(0, visibleTxCount), [sortedTx, visibleTxCount]);
 
@@ -393,7 +567,7 @@ export default function BankrollPage() {
       const signedAmt = tx.type === 'withdrawal' ? -Math.abs(tx.amount) : tx.amount;
       return [
         isoToDateInput(tx.date),
-        acc?.name || 'Deleted Account',
+        acc?.name || t.bankroll.deletedAccount,
         acc?.category || '',
         tx.type,
         signedAmt.toFixed(2),
@@ -404,7 +578,7 @@ export default function BankrollPage() {
       ];
     });
     downloadCsv(
-      `grindhub-bankroll-ledger-${format(new Date(), 'yyyy-MM-dd')}.csv`,
+      `grindhub-bankroll-ledger-${getTodayDateInput()}.csv`,
       [
         'Date',
         'Account',
@@ -416,40 +590,51 @@ export default function BankrollPage() {
         'Transfer_Group_ID',
         'Notes',
       ],
-      rows
+      rows,
     );
     toast.success(t.bankroll.exportedToast);
-  }, [sortedTx, accounts, currency, toast, t.bankroll.exportedToast]);
+  }, [sortedTx, accounts, currency, toast, t.bankroll.exportedToast, t.bankroll.deletedAccount]);
 
-  const chartOptions = {
-    responsive: true,
-    maintainAspectRatio: false,
-    plugins: {
-      legend: { display: false },
-      tooltip: {
-        backgroundColor: '#0c111e',
-        titleColor: '#f0f6fc',
-        bodyColor: '#8b9bb4',
-        padding: 12,
-        displayColors: false,
-        callbacks: {
-          // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          label: (ctx: any) => formatCurrency(ctx.raw, currency),
+  const chartOptions = useMemo(
+    () => ({
+      responsive: true,
+      maintainAspectRatio: false,
+      plugins: {
+        legend: { display: false },
+        tooltip: {
+          backgroundColor: '#0c111e',
+          titleColor: '#f0f6fc',
+          bodyColor: '#8b9bb4',
+          padding: 12,
+          displayColors: false,
+          callbacks: {
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            label: (ctx: any) => formatCurrency(Number(ctx.raw || 0), currency),
+          },
         },
       },
-    },
-    scales: {
-      x: {
-        grid: { color: 'rgba(255,255,255,0.04)' },
-        ticks: { color: '#64748b', maxTicksLimit: 12, maxRotation: 45 },
+      scales: {
+        x: {
+          grid: { color: 'rgba(255,255,255,0.04)' },
+          ticks: { color: '#64748b', maxTicksLimit: 12, maxRotation: 45 },
+        },
+        y: {
+          grid: { color: 'rgba(255,255,255,0.04)' },
+          ticks: {
+            color: '#64748b',
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            callback: (v: any) => {
+              const num = Number(v || 0);
+              return formatCurrency(num, currency, false, {
+                showDecimals: Number.isInteger(num) ? false : undefined,
+              });
+            },
+          },
+        },
       },
-      y: {
-        grid: { color: 'rgba(255,255,255,0.04)' },
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        ticks: { color: '#64748b', callback: (v: any) => `${currencySymbol}${v}` },
-      },
-    },
-  };
+    }),
+    [currency],
+  );
 
   return (
     <>
@@ -469,156 +654,104 @@ export default function BankrollPage() {
                 <Shield size={14} /> {healthLabels[health]}
               </span>
             </div>
-            <div className={styles.heroValueWrap} style={{ display: 'flex', flexDirection: 'column' }}>
+            <div className={styles.heroValueWrap}>
               <span className={styles.heroValue}>{formatCurrency(playableBankroll, currency)}</span>
-              <span
-                style={{
-                  fontSize: 'var(--text-sm)',
-                  color: 'rgba(255, 255, 255, 0.72)',
-                  marginTop: '0.25rem',
-                }}
-              >
+              <span className={styles.heroSubValue}>
                 {t.bankroll.totalPortfolioSub}: {formatCurrency(totalPortfolio, currency)}
               </span>
             </div>
             <p className={styles.healthDesc}>{healthDesc[health]}</p>
 
-            {/* Cashflow & Staking KPI Summary */}
-            <div
-              style={{
-                display: 'grid',
-                gridTemplateColumns: 'repeat(auto-fit, minmax(115px, 1fr))',
-                gap: '8px',
-                marginTop: '14px',
-                paddingTop: '12px',
-                borderTop: '1px solid rgba(255,255,255,0.08)',
-              }}
-            >
-              <div>
-                <span
-                  style={{
-                    display: 'block',
-                    fontSize: '10px',
-                    textTransform: 'uppercase',
-                    color: 'var(--text-muted)',
-                  }}
-                >
-                  {t.bankroll.externalDepositsKpi}
-                </span>
-                <span
-                  style={{
-                    fontFamily: 'var(--font-mono)',
-                    fontSize: '13px',
-                    fontWeight: 700,
-                    color: 'var(--text-primary)',
-                  }}
-                >
-                  {formatCurrency(cashflowKpis.externalDeposits, currency)}
-                </span>
-              </div>
-              <div>
-                <span
-                  style={{
-                    display: 'block',
-                    fontSize: '10px',
-                    textTransform: 'uppercase',
-                    color: 'var(--text-muted)',
-                  }}
-                >
-                  {t.bankroll.realLifeCashoutsKpi}
-                </span>
-                <span
-                  style={{
-                    fontFamily: 'var(--font-mono)',
-                    fontSize: '13px',
-                    fontWeight: 700,
-                    color: 'var(--accent-gold)',
-                  }}
-                >
-                  {formatCurrency(cashflowKpis.realLifeCashouts, currency)}
-                </span>
-              </div>
-              <div>
-                <span
-                  style={{
-                    display: 'block',
-                    fontSize: '10px',
-                    textTransform: 'uppercase',
-                    color: 'var(--text-muted)',
-                  }}
-                >
-                  {t.bankroll.netGamingProfitKpi}
-                </span>
-                <span
-                  style={{
-                    fontFamily: 'var(--font-mono)',
-                    fontSize: '13px',
-                    fontWeight: 700,
-                    color:
-                      cashflowKpis.syncedSessionNet >= 0
-                        ? 'var(--accent-green)'
-                        : 'var(--accent-red)',
-                  }}
-                >
-                  {formatCurrency(cashflowKpis.syncedSessionNet, currency, true)}
-                </span>
-              </div>
-              <div>
-                <span
-                  style={{
-                    display: 'block',
-                    fontSize: '10px',
-                    textTransform: 'uppercase',
-                    color: 'var(--text-muted)',
-                  }}
-                >
-                  {t.bankroll.netAdjustmentsKpi}
-                </span>
-                <span
-                  style={{
-                    fontFamily: 'var(--font-mono)',
-                    fontSize: '13px',
-                    fontWeight: 700,
-                    color:
-                      cashflowKpis.netAdjustments > 0
-                        ? 'var(--accent-green)'
-                        : cashflowKpis.netAdjustments < 0
-                          ? 'var(--accent-red)'
-                          : 'var(--text-secondary)',
-                  }}
-                >
-                  {formatCurrency(cashflowKpis.netAdjustments, currency, true)}
-                </span>
+            {/* Portfolio Cashflow KPI Summary (High-contrast container) */}
+            <div className={styles.cashflowStrip}>
+              <span className={styles.cashflowStripTitle}>{t.bankroll.portfolioCashflow}</span>
+              <div className={styles.cashflowGrid}>
+                <div>
+                  <span className={styles.cashflowLabel}>{t.bankroll.externalDepositsKpi}</span>
+                  <span className={styles.cashflowValue}>
+                    {formatCurrency(cashflowKpis.externalDeposits, currency)}
+                  </span>
+                </div>
+                <div>
+                  <span className={styles.cashflowLabel}>{t.bankroll.realLifeCashoutsKpi}</span>
+                  <span className={styles.cashflowValue} style={{ color: 'var(--accent-gold-light)' }}>
+                    {formatCurrency(cashflowKpis.realLifeCashouts, currency)}
+                  </span>
+                </div>
+                <div>
+                  <span className={styles.cashflowLabel}>{t.bankroll.netGamingProfitKpi}</span>
+                  <span
+                    className={styles.cashflowValue}
+                    style={{
+                      color:
+                        cashflowKpis.syncedSessionNet > 0
+                          ? 'var(--accent-green-light)'
+                          : cashflowKpis.syncedSessionNet < 0
+                            ? 'var(--accent-red-light)'
+                            : '#ffffff',
+                    }}
+                  >
+                    {formatCurrency(cashflowKpis.syncedSessionNet, currency, true)}
+                  </span>
+                </div>
+                <div>
+                  <span className={styles.cashflowLabel}>{t.bankroll.netAdjustmentsKpi}</span>
+                  <span
+                    className={styles.cashflowValue}
+                    style={{
+                      color:
+                        cashflowKpis.netAdjustments > 0
+                          ? 'var(--accent-green-light)'
+                          : cashflowKpis.netAdjustments < 0
+                            ? 'var(--accent-red-light)'
+                            : 'rgba(255,255,255,0.85)',
+                    }}
+                  >
+                    {formatCurrency(cashflowKpis.netAdjustments, currency, true)}
+                  </span>
+                </div>
               </div>
             </div>
           </div>
 
           <div className={styles.actionsCard}>
-            <h3 className={styles.actionsTitle}>{t.bankroll.quickActions}</h3>
+            <div className={styles.actionsHeader}>
+              <h3 className={styles.actionsTitle}>{t.bankroll.quickActions}</h3>
+              <UITooltip content={t.tooltips.quickSync} position="left" />
+            </div>
             <div className={styles.actionsGrid}>
-              <button className={styles.actionBtn} onClick={() => setShowSyncModal(true)}>
+              <button
+                type="button"
+                className={styles.actionBtn}
+                onClick={() => setShowSyncModal(true)}
+              >
                 <div className={cn(styles.actionIcon, styles.iconPurple)}>
-                  <ArrowRightLeft size={20} />
+                  <RefreshCw size={20} />
                 </div>
-                <span>
-                  {t.bankroll.quickSync}{' '}
-                  <UITooltip content={t.tooltips.quickSync} position="top" />
-                </span>
+                <span>{t.bankroll.quickSync}</span>
               </button>
               <button
+                type="button"
                 className={styles.actionBtn}
                 onClick={() => {
                   if (accounts.length === 0) {
                     toast.info(t.bankroll.createAccountFirstToast);
+                    setAccForm({
+                      platform: 'pokerstars',
+                      name: 'PokerStars',
+                      balance: '',
+                      category: 'poker_room',
+                    });
                     setShowAccModal(true);
                     return;
                   }
-                  setTxForm((prev) => ({
-                    ...prev,
+                  setTxForm({
                     type: 'deposit',
+                    amount: '',
                     accountId: accounts[0]?.id || '',
                     date: getTodayDateInput(),
-                  }));
+                    notes: '',
+                  });
                   setShowTxModal(true);
                 }}
               >
@@ -628,19 +761,28 @@ export default function BankrollPage() {
                 <span>{t.bankroll.deposit}</span>
               </button>
               <button
+                type="button"
                 className={styles.actionBtn}
                 onClick={() => {
                   if (accounts.length === 0) {
                     toast.info(t.bankroll.createAccountFirstToast);
+                    setAccForm({
+                      platform: 'pokerstars',
+                      name: 'PokerStars',
+                      balance: '',
+                      category: 'poker_room',
+                    });
                     setShowAccModal(true);
                     return;
                   }
-                  setTxForm((prev) => ({
-                    ...prev,
+                  const defaultFundedAcc = accounts.find((a) => a.balance > 0) || accounts[0];
+                  setTxForm({
                     type: 'withdrawal',
-                    accountId: accounts[0]?.id || '',
+                    amount: '',
+                    accountId: defaultFundedAcc?.id || '',
                     date: getTodayDateInput(),
-                  }));
+                    notes: '',
+                  });
                   setShowTxModal(true);
                 }}
               >
@@ -650,18 +792,23 @@ export default function BankrollPage() {
                 <span>{t.bankroll.withdrawal}</span>
               </button>
               <button
+                type="button"
                 className={styles.actionBtn}
                 onClick={() => {
                   if (accounts.length < 2) {
                     toast.info(t.bankroll.needTwoAccountsToast);
                     return;
                   }
-                  setTransferForm((prev) => ({
-                    ...prev,
-                    fromId: accounts[0]?.id || '',
-                    toId: accounts[1]?.id || '',
+                  const defaultFromAcc = accounts.find((a) => a.balance > 0) || accounts[0];
+                  const defaultToAcc =
+                    accounts.find((a) => a.id !== defaultFromAcc?.id) || accounts[1];
+                  setTransferForm({
+                    fromId: defaultFromAcc?.id || '',
+                    toId: defaultToAcc?.id || '',
+                    amount: '',
                     date: getTodayDateInput(),
-                  }));
+                    notes: '',
+                  });
                   setShowTransferModal(true);
                 }}
               >
@@ -670,7 +817,19 @@ export default function BankrollPage() {
                 </div>
                 <span>{t.bankroll.transfer}</span>
               </button>
-              <button className={styles.actionBtn} onClick={() => setShowAccModal(true)}>
+              <button
+                type="button"
+                className={styles.actionBtn}
+                onClick={() => {
+                  setAccForm({
+                    platform: 'pokerstars',
+                    name: 'PokerStars',
+                    balance: '',
+                    category: 'poker_room',
+                  });
+                  setShowAccModal(true);
+                }}
+              >
                 <div className={cn(styles.actionIcon, styles.iconGold)}>
                   <Plus size={20} />
                 </div>
@@ -684,106 +843,105 @@ export default function BankrollPage() {
         <h2 className={styles.sectionTitle} style={{ marginTop: '2rem', marginBottom: '1rem' }}>
           {t.bankroll.portfoliosAccounts}
         </h2>
-        <div className={styles.accountsGrid}>
-          {accounts.map((acc) => {
-            const normalizedCategory =
-              (acc.category as string) === 'wallet' ? 'e_wallet' : acc.category || 'poker_room';
-            const iconCategory = categoryIcons[normalizedCategory as string]
-              ? normalizedCategory
-              : 'poker_room';
-            const catLabel =
-              normalizedCategory === 'poker_room'
-                ? `${t.bankroll.pokerRoomCat} · ${platformLabels[acc.platform] || acc.platform}`
-                : normalizedCategory === 'e_wallet'
-                  ? t.bankroll.eWalletCat
-                  : normalizedCategory === 'bank_account'
-                    ? t.bankroll.bankAccountCat
-                    : normalizedCategory === 'crypto'
-                      ? t.bankroll.cryptoCat
-                      : t.bankroll.cashCat;
-            const isConfirmingDelete = deleteAccConfirmId === acc.id;
+        {accounts.length === 0 ? (
+          <div className={styles.emptyAccountsCard}>
+            <p>{t.bankroll.emptyAccounts}</p>
+            <button
+              type="button"
+              className={styles.saveBtn}
+              onClick={() => {
+                setAccForm({
+                  platform: 'pokerstars',
+                  name: 'PokerStars',
+                  balance: '',
+                  category: 'poker_room',
+                });
+                setShowAccModal(true);
+              }}
+            >
+              <Plus size={16} /> {t.bankroll.newAccount}
+            </button>
+          </div>
+        ) : (
+          <div className={styles.accountsGrid}>
+            {accounts.map((acc) => {
+              const normalizedCategory =
+                (acc.category as string) === 'wallet' ? 'e_wallet' : acc.category || 'poker_room';
+              const iconCategory = categoryIcons[normalizedCategory as string]
+                ? normalizedCategory
+                : 'poker_room';
+              const catLabel =
+                normalizedCategory === 'poker_room'
+                  ? `${t.bankroll.pokerRoomCat} · ${getPlatformLabel(acc.platform, locale)}`
+                  : normalizedCategory === 'e_wallet'
+                    ? t.bankroll.eWalletCat
+                    : normalizedCategory === 'bank_account'
+                      ? t.bankroll.bankAccountCat
+                      : normalizedCategory === 'crypto'
+                        ? t.bankroll.cryptoCat
+                        : t.bankroll.cashCat;
+              const isConfirmingDelete = deleteAccConfirmId === acc.id;
 
-            return (
-              <div key={acc.id} className={styles.accountCard}>
-                <div className={styles.accTop}>
-                  <div
-                    className={cn(
-                      styles.accIconWrap,
-                      iconCategory === 'poker_room'
-                        ? styles.cblue
-                        : iconCategory === 'e_wallet'
-                          ? styles.cgreen
-                          : styles.cgold
-                    )}
-                  >
-                    {categoryIcons[iconCategory as string]}
-                  </div>
-                  {isConfirmingDelete ? (
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-                      <button
-                        type="button"
-                        disabled={isSubmitting}
-                        onClick={() => handleDeleteAcc(acc.id, acc.name)}
-                        title={t.bankroll.deleteAccWarn}
-                        style={{
-                          padding: '2px 6px',
-                          fontSize: '11px',
-                          borderRadius: '4px',
-                          background: 'var(--accent-red)',
-                          color: '#fff',
-                          border: 'none',
-                          cursor: 'pointer',
-                          fontWeight: 700,
-                        }}
-                      >
-                        ✓
-                      </button>
-                      <button
-                        type="button"
-                        disabled={isSubmitting}
-                        onClick={() => setDeleteAccConfirmId(null)}
-                        title={t.common.cancel}
-                        style={{
-                          padding: '2px 6px',
-                          fontSize: '11px',
-                          borderRadius: '4px',
-                          background: 'var(--bg-tertiary)',
-                          color: 'var(--text-secondary)',
-                          border: '1px solid var(--border-primary)',
-                          cursor: 'pointer',
-                        }}
-                      >
-                        ✕
-                      </button>
-                    </div>
-                  ) : (
-                    <button
-                      className={styles.deleteAccBtn}
-                      onClick={() => setDeleteAccConfirmId(acc.id)}
-                      title={t.bankroll.deleteAccWarn}
+              return (
+                <div key={acc.id} className={styles.accountCard}>
+                  <div className={styles.accTop}>
+                    <div
+                      className={cn(
+                        styles.accIconWrap,
+                        iconCategory === 'poker_room'
+                          ? styles.cblue
+                          : iconCategory === 'e_wallet'
+                            ? styles.cgreen
+                            : styles.cgold,
+                      )}
                     >
-                      <X size={14} />
-                    </button>
+                      {categoryIcons[iconCategory as string]}
+                    </div>
+                    {isConfirmingDelete ? (
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+                        <button
+                          type="button"
+                          disabled={isSubmitting}
+                          onClick={() => handleDeleteAcc(acc.id, acc.name)}
+                          title={t.common.confirm}
+                          className={styles.confirmYesBtn}
+                        >
+                          ✓
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isSubmitting}
+                          onClick={() => setDeleteAccConfirmId(null)}
+                          title={t.common.cancel}
+                          className={styles.confirmNoBtn}
+                        >
+                          ✕
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        className={styles.deleteAccBtn}
+                        onClick={() => setDeleteAccConfirmId(acc.id)}
+                        title={t.bankroll.deleteAccWarn}
+                      >
+                        <X size={14} />
+                      </button>
+                    )}
+                  </div>
+                  <div className={styles.accName}>{acc.name}</div>
+                  <div className={styles.accCatLabel}>{catLabel}</div>
+                  <div className={styles.accBalance}>
+                    {formatCurrency(acc.balance, acc.currency || currency)}
+                  </div>
+                  {isConfirmingDelete && (
+                    <div className={styles.deleteAccWarning}>{t.bankroll.deleteAccWarn}</div>
                   )}
                 </div>
-                <div className={styles.accName}>{acc.name}</div>
-                <div
-                  style={{
-                    fontSize: '11px',
-                    color: 'var(--text-muted)',
-                    marginBottom: '4px',
-                    fontFamily: 'var(--font-mono)',
-                  }}
-                >
-                  {catLabel}
-                </div>
-                <div className={styles.accBalance}>
-                  {formatCurrency(acc.balance, acc.currency)}
-                </div>
-              </div>
-            );
-          })}
-        </div>
+              );
+            })}
+          </div>
+        )}
 
         {/* Main Grid */}
         <div className={styles.mainGrid}>
@@ -798,7 +956,7 @@ export default function BankrollPage() {
                       type="button"
                       className={cn(
                         styles.filterBtn,
-                        chartPeriod === period && styles.activeFilter
+                        chartPeriod === period && styles.activeFilter,
                       )}
                       onClick={() => setChartPeriod(period)}
                     >
@@ -811,17 +969,7 @@ export default function BankrollPage() {
                 {chartData.datasets[0].data.length > 0 ? (
                   <Line data={chartData} options={chartOptions} />
                 ) : (
-                  <div
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      height: '100%',
-                      color: 'var(--text-muted)',
-                    }}
-                  >
-                    {t.bankroll.emptyHistoryChart}
-                  </div>
+                  <div className={styles.emptyState}>{t.bankroll.emptyHistoryChart}</div>
                 )}
               </div>
             </div>
@@ -831,32 +979,10 @@ export default function BankrollPage() {
             <div className={styles.card}>
               <h3 className={styles.cardTitle}>{t.bankroll.portfolioAllocation}</h3>
               <div className={styles.donutWrap}>
-                {accounts.filter((a) => a.balance > 0).length > 0 ? (
-                  <Doughnut
-                    data={donutData}
-                    options={{
-                      maintainAspectRatio: false,
-                      cutout: '65%',
-                      plugins: {
-                        legend: {
-                          position: 'right',
-                          labels: { color: '#94a3b8', usePointStyle: true, padding: 20 },
-                        },
-                      },
-                    }}
-                  />
+                {positiveAccounts.length > 0 ? (
+                  <Doughnut data={donutData} options={donutOptions} />
                 ) : (
-                  <div
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      height: '100%',
-                      color: 'var(--text-muted)',
-                    }}
-                  >
-                    {t.bankroll.noFunds}
-                  </div>
+                  <div className={styles.emptyState}>{t.bankroll.noFunds}</div>
                 )}
               </div>
             </div>
@@ -880,19 +1006,7 @@ export default function BankrollPage() {
                     <button
                       type="button"
                       onClick={handleExportLedgerCsv}
-                      style={{
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: '4px',
-                        padding: '3px 8px',
-                        borderRadius: '4px',
-                        fontSize: '11px',
-                        fontWeight: 600,
-                        background: 'var(--bg-tertiary)',
-                        color: 'var(--text-secondary)',
-                        border: '1px solid var(--border-primary)',
-                        cursor: 'pointer',
-                      }}
+                      className={styles.exportCsvBtn}
                     >
                       <Download size={12} /> {t.bankroll.exportCsv}
                     </button>
@@ -911,6 +1025,7 @@ export default function BankrollPage() {
                         background: 'var(--bg-tertiary)',
                         color: 'var(--text-secondary)',
                         border: '1px solid var(--border-primary)',
+                        width: 'auto',
                       }}
                     >
                       <option value="all">{t.bankroll.allAccountsFilter}</option>
@@ -955,27 +1070,59 @@ export default function BankrollPage() {
                 </div>
               </div>
 
+              {transactions.length > 0 && (
+                <div className={styles.ledgerSearchWrap}>
+                  <Search size={14} className={styles.ledgerSearchIcon} />
+                  <input
+                    type="text"
+                    value={ledgerSearch}
+                    onChange={(e) => {
+                      setLedgerSearch(e.target.value);
+                      setVisibleTxCount(12);
+                    }}
+                    placeholder={t.bankroll.searchLedgerPlaceholder}
+                    aria-label={t.bankroll.searchLedgerPlaceholder}
+                    className={styles.ledgerSearchInput}
+                  />
+                  {ledgerSearch && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setLedgerSearch('');
+                        setVisibleTxCount(12);
+                      }}
+                      className={styles.ledgerSearchClear}
+                      aria-label={t.common.cancel}
+                    >
+                      <X size={13} />
+                    </button>
+                  )}
+                </div>
+              )}
+
               <div className={styles.txList}>
                 {sortedTx.length === 0 ? (
                   <div className={styles.emptyState}>{t.bankroll.noTransactions}</div>
                 ) : (
                   visibleTx.map((tx) => {
                     const acc = accounts.find((a) => a.id === tx.accountId);
-                    const accName = acc?.name || 'Account';
+                    const accName = acc?.name || t.bankroll.accountFallback;
                     const realAmount =
                       tx.type === 'withdrawal' ? -Math.abs(tx.amount) : tx.amount;
                     const isPositive = realAmount >= 0;
-                    const isTransfer =
-                      tx.type === 'transfer' ||
-                      Boolean(tx.notes?.includes('→') || tx.notes?.includes('←'));
+                    const isTransfer = tx.type === 'transfer' || Boolean(tx.transferGroupId);
+                    const isInitialDeposit =
+                      tx.type === 'deposit' && tx.notes === 'Initial Balance';
+                    const isAdjustment = tx.type === 'adjustment';
 
-                    const isAdjustment = tx.type === 'adjustment' || tx.notes === 'Quick sync';
                     let txLabel = t.bankroll.sessionResultLabel;
-                    if (tx.notes === 'Initial Balance') txLabel = t.bankroll.initialBalanceLabel;
+                    if (isInitialDeposit) txLabel = t.bankroll.initialBalanceLabel;
                     else if (isAdjustment) txLabel = t.bankroll.quickSyncAdjLabel;
                     else if (tx.type === 'deposit') txLabel = t.bankroll.depositLabel;
                     else if (tx.type === 'withdrawal') txLabel = t.bankroll.withdrawalLabel;
                     if (isTransfer) txLabel = t.bankroll.transferLabel;
+
+                    const isConfirmingTxDelete = confirmDeleteTxId === tx.id;
 
                     return (
                       <div key={tx.id} className={styles.txRow}>
@@ -984,7 +1131,7 @@ export default function BankrollPage() {
                             className={cn(
                               styles.txIcon,
                               isPositive ? styles.iconGreen : styles.iconRed,
-                              isTransfer ? styles.iconPurple : ''
+                              isTransfer ? styles.iconPurple : '',
                             )}
                           >
                             {isTransfer ? (
@@ -998,7 +1145,12 @@ export default function BankrollPage() {
                           <div className={styles.txInfo}>
                             <span
                               className={styles.txType}
-                              style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}
+                              style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: '6px',
+                                flexWrap: 'wrap',
+                              }}
                             >
                               {txLabel}
                               {tx.sessionId && (
@@ -1039,39 +1191,64 @@ export default function BankrollPage() {
                             <span className={styles.txMeta}>
                               {formatDate(tx.date, locale)} · {accName}{' '}
                               {tx.notes &&
-                              tx.notes !== 'Initial Balance' &&
-                              tx.notes !== 'Quick sync'
+                              !isInitialDeposit &&
+                              !(isAdjustment && tx.notes === 'Quick sync')
                                 ? `(${tx.notes})`
                                 : ''}
                             </span>
                           </div>
                         </div>
                         <div className={styles.txRight}>
-                          <span
-                            className={cn(
-                              styles.txAmount,
-                              isPositive ? styles.cgreen : styles.cred
-                            )}
-                          >
+                          <span className={cn(styles.txAmount, getProfitClass(realAmount))}>
                             {formatCurrency(realAmount, acc?.currency || currency, true)}
                           </span>
-                          {tx.notes !== 'Initial Balance' && !tx.sessionId && (
-                            <button
-                              className={styles.deleteTxBtn}
-                              disabled={reversingTxId === tx.id}
-                              onClick={() => handleDeleteTx(tx.id)}
-                              title={
-                                tx.transferGroupId
-                                  ? t.bankroll.reverseTransferTooltip
-                                  : t.bankroll.reverseTxTooltip
-                              }
-                            >
-                              {reversingTxId === tx.id ? (
-                                <Loader2 size={14} />
+                          {!isInitialDeposit && !tx.sessionId && (
+                            <>
+                              {isConfirmingTxDelete ? (
+                                <div className={styles.txConfirmGroup}>
+                                  <button
+                                    type="button"
+                                    disabled={reversingTxId === tx.id}
+                                    onClick={() => handleDeleteTx(tx.id)}
+                                    title={t.bankroll.confirmDeleteTx}
+                                    className={styles.confirmYesBtn}
+                                  >
+                                    {reversingTxId === tx.id ? (
+                                      <Loader2 size={12} className={styles.spinIcon} />
+                                    ) : (
+                                      '✓'
+                                    )}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={reversingTxId === tx.id}
+                                    onClick={() => setConfirmDeleteTxId(null)}
+                                    title={t.common.cancel}
+                                    className={styles.confirmNoBtn}
+                                  >
+                                    ✕
+                                  </button>
+                                </div>
                               ) : (
-                                <X size={16} />
+                                <button
+                                  type="button"
+                                  className={styles.deleteTxBtn}
+                                  disabled={reversingTxId === tx.id}
+                                  onClick={() => setConfirmDeleteTxId(tx.id)}
+                                  title={
+                                    tx.transferGroupId
+                                      ? t.bankroll.reverseTransferTooltip
+                                      : t.bankroll.reverseTxTooltip
+                                  }
+                                >
+                                  {reversingTxId === tx.id ? (
+                                    <Loader2 size={14} className={styles.spinIcon} />
+                                  ) : (
+                                    <X size={16} />
+                                  )}
+                                </button>
                               )}
-                            </button>
+                            </>
                           )}
                         </div>
                       </div>
@@ -1082,6 +1259,7 @@ export default function BankrollPage() {
               {sortedTx.length > visibleTxCount && (
                 <div style={{ display: 'flex', justifyContent: 'center', marginTop: '1rem' }}>
                   <button
+                    type="button"
                     className={styles.actionBtn}
                     style={{ padding: '4px 12px' }}
                     onClick={() => setVisibleTxCount((prev) => prev + 12)}
@@ -1098,353 +1276,384 @@ export default function BankrollPage() {
         </div>
       </div>
 
-      {/* Deposit / Withdrawal Modal */}
-      {showTxModal && (
-        <div
-          className={styles.modalOverlay}
-          onClick={() => !isSubmitting && setShowTxModal(false)}
-        >
-          <div className={styles.modal} onClick={(e) => e.stopPropagation()}>
-            <div className={styles.modalHeader}>
-              <h3>
-                {txForm.type === 'deposit'
-                  ? t.bankroll.addDepositTitle
-                  : t.bankroll.addWithdrawalTitle}
-              </h3>
-              <button
-                className={styles.closeBtn}
-                disabled={isSubmitting}
-                onClick={() => setShowTxModal(false)}
-              >
-                <X size={20} />
-              </button>
-            </div>
-            <form className={styles.form} onSubmit={handleAddTx}>
-              <div className={styles.formGroup}>
-                <label>
-                  {t.bankroll.amountLabel} ({currency}) *
-                </label>
-                <input
-                  type="number"
-                  step="0.01"
-                  min="0.01"
-                  max={
-                    txForm.type === 'withdrawal' && txForm.accountId
-                      ? accounts.find((a) => a.id === txForm.accountId)?.balance
-                      : undefined
-                  }
-                  value={txForm.amount}
-                  onChange={(e) => setTxForm({ ...txForm, amount: e.target.value })}
-                  placeholder="500"
-                  required
-                />
-              </div>
-              <div className={styles.formGroup}>
-                <label>{t.bankroll.accountLabel} *</label>
-                <select
-                  value={txForm.accountId}
-                  onChange={(e) => setTxForm({ ...txForm, accountId: e.target.value })}
-                  required
-                >
-                  <option value="" disabled>
-                    {t.bankroll.selectAccount}
-                  </option>
-                  {accounts.map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {a.name} ({formatCurrency(a.balance, a.currency || currency)})
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div className={styles.formGroup}>
-                <label>{t.sessions.date} *</label>
-                <input
-                  type="date"
-                  max={getTodayDateInput()}
-                  value={txForm.date}
-                  onChange={(e) => setTxForm({ ...txForm, date: e.target.value })}
-                  required
-                />
-              </div>
-              <div className={styles.formGroup}>
-                <label>{t.sessions.notes}</label>
-                <input
-                  type="text"
-                  value={txForm.notes}
-                  onChange={(e) => setTxForm({ ...txForm, notes: e.target.value })}
-                  placeholder={t.bankroll.optionalNotes}
-                />
-              </div>
-              <div className={styles.modalFooter}>
+      {/* Deposit / Withdrawal Modal (Portaled) */}
+      {mounted &&
+        showTxModal &&
+        createPortal(
+          <div
+            className={styles.modalOverlay}
+            onClick={() => !isSubmitting && setShowTxModal(false)}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="tx-modal-title"
+          >
+            <div className={styles.modal} onClick={(e) => e.stopPropagation()}>
+              <div className={styles.modalHeader}>
+                <h3 id="tx-modal-title">
+                  {txForm.type === 'deposit'
+                    ? t.bankroll.addDepositTitle
+                    : t.bankroll.addWithdrawalTitle}
+                </h3>
                 <button
                   type="button"
-                  className={styles.cancelBtn}
+                  className={styles.closeBtn}
                   disabled={isSubmitting}
                   onClick={() => setShowTxModal(false)}
+                  aria-label={t.common.closeModal}
                 >
-                  {t.common.cancel}
-                </button>
-                <button
-                  type="submit"
-                  className={styles.saveBtn}
-                  disabled={
-                    isSubmitting ||
-                    !!(
-                      txForm.type === 'withdrawal' &&
-                      txForm.accountId &&
-                      parseFloat(txForm.amount) >
-                        (accounts.find((a) => a.id === txForm.accountId)?.balance || 0)
-                    )
-                  }
-                >
-                  {isSubmitting ? t.common.loading : t.common.save}
+                  <X size={20} />
                 </button>
               </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* New Account Modal */}
-      {showAccModal && (
-        <div
-          className={styles.modalOverlay}
-          onClick={() => !isSubmitting && setShowAccModal(false)}
-        >
-          <div className={styles.modal} onClick={(e) => e.stopPropagation()}>
-            <div className={styles.modalHeader}>
-              <h3>{t.bankroll.addNewAccountTitle}</h3>
-              <button
-                className={styles.closeBtn}
-                disabled={isSubmitting}
-                onClick={() => setShowAccModal(false)}
-              >
-                <X size={20} />
-              </button>
-            </div>
-            <form className={styles.form} onSubmit={handleAddAcc}>
-              <div className={styles.formGroup}>
-                <label>{t.bankroll.categoryLabel} *</label>
-                <select
-                  value={accForm.category}
-                  onChange={(e) => {
-                    const newCat = e.target.value as BankrollCategory;
-                    setAccForm((prev) => ({
-                      ...prev,
-                      category: newCat,
-                      platform: newCat === 'poker_room' ? prev.platform : 'other',
-                      name: newCat === 'poker_room' ? platformLabels[prev.platform] || '' : '',
-                    }));
-                  }}
-                  required
-                >
-                  <option value="poker_room">{t.bankroll.catOptionRoom}</option>
-                  <option value="e_wallet">{t.bankroll.catOptionWallet}</option>
-                  <option value="crypto">{t.bankroll.catOptionCrypto}</option>
-                  <option value="bank_account">{t.bankroll.catOptionBank}</option>
-                  <option value="cash">{t.bankroll.catOptionCash}</option>
-                </select>
-              </div>
-              {accForm.category === 'poker_room' && (
+              <form className={styles.form} onSubmit={handleAddTx}>
                 <div className={styles.formGroup}>
-                  <label>{t.bankroll.roomPlatformLabel} *</label>
+                  <label htmlFor="tx-amount">
+                    {t.bankroll.amountLabel} ({selectedTxAccount?.currency || currency}) *
+                  </label>
+                  <input
+                    id="tx-amount"
+                    type="number"
+                    step="0.01"
+                    min="0.01"
+                    value={txForm.amount}
+                    onChange={(e) => setTxForm({ ...txForm, amount: e.target.value })}
+                    placeholder="500"
+                    required
+                  />
+                  {isWithdrawalOverBalance ? (
+                    <span className={styles.fieldError}>{t.bankroll.insufficientBalance}</span>
+                  ) : isWithdrawalEmptyZeroBalance ? (
+                    <span className={styles.fieldHint}>{t.bankroll.zeroBalanceHint}</span>
+                  ) : null}
+                </div>
+                <div className={styles.formGroup}>
+                  <label htmlFor="tx-account">{t.bankroll.accountLabel} *</label>
                   <select
-                    value={accForm.platform}
-                    onChange={(e) => {
-                      const newPlat = e.target.value as Platform;
-                      const prevDefaultName = platformLabels[accForm.platform] || '';
-                      setAccForm((prev) => ({
-                        ...prev,
-                        platform: newPlat,
-                        name:
-                          !prev.name || prev.name === prevDefaultName
-                            ? platformLabels[newPlat] || ''
-                            : prev.name,
-                      }));
-                    }}
+                    id="tx-account"
+                    value={txForm.accountId}
+                    onChange={(e) => setTxForm({ ...txForm, accountId: e.target.value })}
                     required
                   >
-                    {Object.entries(platformLabels).map(([k, v]) => (
-                      <option key={k} value={k}>
-                        {v}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              )}
-              <div className={styles.formGroup}>
-                <label>{t.bankroll.displayNameLabel} *</label>
-                <input
-                  type="text"
-                  value={accForm.name}
-                  onChange={(e) => setAccForm({ ...accForm, name: e.target.value })}
-                  placeholder="PokerStars IT, Skrill, Fineco"
-                  required
-                />
-              </div>
-              <div className={styles.formGroup}>
-                <label>
-                  {t.bankroll.initialBalanceInput} ({currency}) *
-                </label>
-                <input
-                  type="number"
-                  step="0.01"
-                  min="0"
-                  value={accForm.balance}
-                  onChange={(e) => setAccForm({ ...accForm, balance: e.target.value })}
-                  placeholder="0.00"
-                  required
-                />
-              </div>
-              <div className={styles.modalFooter}>
-                <button
-                  type="button"
-                  className={styles.cancelBtn}
-                  disabled={isSubmitting}
-                  onClick={() => setShowAccModal(false)}
-                >
-                  {t.common.cancel}
-                </button>
-                <button type="submit" className={styles.saveBtn} disabled={isSubmitting}>
-                  {isSubmitting ? t.common.loading : t.bankroll.saveAccountBtn}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* Transfer Modal */}
-      {showTransferModal && (
-        <div
-          className={styles.modalOverlay}
-          onClick={() => !isSubmitting && setShowTransferModal(false)}
-        >
-          <div className={styles.modal} onClick={(e) => e.stopPropagation()}>
-            <div className={styles.modalHeader}>
-              <h3>{t.bankroll.transferFundsTitle}</h3>
-              <button
-                className={styles.closeBtn}
-                disabled={isSubmitting}
-                onClick={() => setShowTransferModal(false)}
-              >
-                <X size={20} />
-              </button>
-            </div>
-            <form className={styles.form} onSubmit={handleTransfer}>
-              <div className={styles.formGroup}>
-                <label>{t.bankroll.fromLabel} *</label>
-                <select
-                  value={transferForm.fromId}
-                  onChange={(e) => {
-                    const newFrom = e.target.value;
-                    const fallbackTo = accounts.find((a) => a.id !== newFrom)?.id || '';
-                    setTransferForm((prev) => ({
-                      ...prev,
-                      fromId: newFrom,
-                      toId: prev.toId === newFrom ? fallbackTo : prev.toId,
-                    }));
-                  }}
-                  required
-                >
-                  <option value="" disabled>
-                    {t.bankroll.selectOrigin}
-                  </option>
-                  {accounts.map((a) => (
-                    <option key={a.id} value={a.id}>
-                      {a.name} ({formatCurrency(a.balance, a.currency || currency)})
+                    <option value="" disabled>
+                      {t.bankroll.selectAccount}
                     </option>
-                  ))}
-                </select>
-              </div>
-              <div className={styles.formGroup}>
-                <label>{t.bankroll.toLabel} *</label>
-                <select
-                  value={transferForm.toId}
-                  onChange={(e) => setTransferForm({ ...transferForm, toId: e.target.value })}
-                  required
-                >
-                  <option value="" disabled>
-                    {t.bankroll.selectDestination}
-                  </option>
-                  {accounts
-                    .filter((a) => a.id !== transferForm.fromId)
-                    .map((a) => (
+                    {accounts.map((a) => (
                       <option key={a.id} value={a.id}>
                         {a.name} ({formatCurrency(a.balance, a.currency || currency)})
                       </option>
                     ))}
-                </select>
-              </div>
-              <div className={styles.formGroup}>
-                <label>
-                  {t.bankroll.amountLabel} ({currency}) *
-                </label>
-                <input
-                  type="number"
-                  step="0.01"
-                  min="0.01"
-                  max={
-                    transferForm.fromId
-                      ? accounts.find((a) => a.id === transferForm.fromId)?.balance
-                      : undefined
-                  }
-                  value={transferForm.amount}
-                  onChange={(e) => setTransferForm({ ...transferForm, amount: e.target.value })}
-                  placeholder="0.00"
-                  required
-                />
-              </div>
-              <div className={styles.formGroup}>
-                <label>{t.sessions.date} *</label>
-                <input
-                  type="date"
-                  max={getTodayDateInput()}
-                  value={transferForm.date}
-                  onChange={(e) => setTransferForm({ ...transferForm, date: e.target.value })}
-                  required
-                />
-              </div>
-              <div className={styles.formGroup}>
-                <label>{t.sessions.notes}</label>
-                <input
-                  type="text"
-                  value={transferForm.notes}
-                  onChange={(e) => setTransferForm({ ...transferForm, notes: e.target.value })}
-                  placeholder={t.bankroll.transferNotesPlaceholder}
-                />
-              </div>
-              <div className={styles.modalFooter}>
+                  </select>
+                </div>
+                <div className={styles.formGroup}>
+                  <label htmlFor="tx-date">{t.sessions.date} *</label>
+                  <input
+                    id="tx-date"
+                    type="date"
+                    max={getTodayDateInput()}
+                    value={txForm.date}
+                    onChange={(e) => setTxForm({ ...txForm, date: e.target.value })}
+                    required
+                  />
+                </div>
+                <div className={styles.formGroup}>
+                  <label htmlFor="tx-notes">{t.sessions.notes}</label>
+                  <input
+                    id="tx-notes"
+                    type="text"
+                    maxLength={500}
+                    value={txForm.notes}
+                    onChange={(e) => setTxForm({ ...txForm, notes: e.target.value })}
+                    placeholder={t.bankroll.optionalNotes}
+                  />
+                </div>
+                <div className={styles.modalFooter}>
+                  <button
+                    type="button"
+                    className={styles.cancelBtn}
+                    disabled={isSubmitting}
+                    onClick={() => setShowTxModal(false)}
+                  >
+                    {t.common.cancel}
+                  </button>
+                  <button
+                    type="submit"
+                    className={styles.saveBtn}
+                    disabled={isSubmitting || isWithdrawalOverBalance || isWithdrawalEmptyZeroBalance}
+                  >
+                    {isSubmitting ? t.common.loading : t.common.save}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>,
+          document.body,
+        )}
+
+      {/* New Account Modal (Portaled) */}
+      {mounted &&
+        showAccModal &&
+        createPortal(
+          <div
+            className={styles.modalOverlay}
+            onClick={() => !isSubmitting && setShowAccModal(false)}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="acc-modal-title"
+          >
+            <div className={styles.modal} onClick={(e) => e.stopPropagation()}>
+              <div className={styles.modalHeader}>
+                <h3 id="acc-modal-title">{t.bankroll.addNewAccountTitle}</h3>
                 <button
                   type="button"
-                  className={styles.cancelBtn}
+                  className={styles.closeBtn}
+                  disabled={isSubmitting}
+                  onClick={() => setShowAccModal(false)}
+                  aria-label={t.common.closeModal}
+                >
+                  <X size={20} />
+                </button>
+              </div>
+              <form className={styles.form} onSubmit={handleAddAcc}>
+                <div className={styles.formGroup}>
+                  <label htmlFor="acc-category">{t.bankroll.categoryLabel} *</label>
+                  <select
+                    id="acc-category"
+                    value={accForm.category}
+                    onChange={(e) => {
+                      const newCat = e.target.value as BankrollCategory;
+                      setAccForm((prev) => ({
+                        ...prev,
+                        category: newCat,
+                        name:
+                          newCat === 'poker_room'
+                            ? getPlatformLabel(prev.platform, locale)
+                            : '',
+                      }));
+                    }}
+                    required
+                  >
+                    <option value="poker_room">{t.bankroll.catOptionRoom}</option>
+                    <option value="e_wallet">{t.bankroll.catOptionWallet}</option>
+                    <option value="crypto">{t.bankroll.catOptionCrypto}</option>
+                    <option value="bank_account">{t.bankroll.catOptionBank}</option>
+                    <option value="cash">{t.bankroll.catOptionCash}</option>
+                  </select>
+                </div>
+                {accForm.category === 'poker_room' && (
+                  <div className={styles.formGroup}>
+                    <label htmlFor="acc-platform">{t.bankroll.roomPlatformLabel} *</label>
+                    <select
+                      id="acc-platform"
+                      value={accForm.platform}
+                      onChange={(e) => {
+                        const newPlat = e.target.value as Platform;
+                        const prevDefaultName = getPlatformLabel(accForm.platform, locale);
+                        setAccForm((prev) => ({
+                          ...prev,
+                          platform: newPlat,
+                          name:
+                            !prev.name || prev.name === prevDefaultName
+                              ? getPlatformLabel(newPlat, locale)
+                              : prev.name,
+                        }));
+                      }}
+                      required
+                    >
+                      {(Object.keys(platformLabels) as Platform[]).map((k) => (
+                        <option key={k} value={k}>
+                          {getPlatformLabel(k, locale)}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+                <div className={styles.formGroup}>
+                  <label htmlFor="acc-name">{t.bankroll.displayNameLabel} *</label>
+                  <input
+                    id="acc-name"
+                    type="text"
+                    maxLength={100}
+                    value={accForm.name}
+                    onChange={(e) => setAccForm({ ...accForm, name: e.target.value })}
+                    placeholder="PokerStars IT, Skrill, Fineco"
+                    required
+                  />
+                </div>
+                <div className={styles.formGroup}>
+                  <label htmlFor="acc-balance">
+                    {t.bankroll.initialBalanceInput} ({currency}) *
+                  </label>
+                  <input
+                    id="acc-balance"
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={accForm.balance}
+                    onChange={(e) => setAccForm({ ...accForm, balance: e.target.value })}
+                    placeholder="0.00"
+                    required
+                  />
+                </div>
+                <div className={styles.modalFooter}>
+                  <button
+                    type="button"
+                    className={styles.cancelBtn}
+                    disabled={isSubmitting}
+                    onClick={() => setShowAccModal(false)}
+                  >
+                    {t.common.cancel}
+                  </button>
+                  <button type="submit" className={styles.saveBtn} disabled={isSubmitting}>
+                    {isSubmitting ? t.common.loading : t.bankroll.saveAccountBtn}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>,
+          document.body,
+        )}
+
+      {/* Transfer Modal (Portaled) */}
+      {mounted &&
+        showTransferModal &&
+        createPortal(
+          <div
+            className={styles.modalOverlay}
+            onClick={() => !isSubmitting && setShowTransferModal(false)}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="transfer-modal-title"
+          >
+            <div className={styles.modal} onClick={(e) => e.stopPropagation()}>
+              <div className={styles.modalHeader}>
+                <h3 id="transfer-modal-title">{t.bankroll.transferFundsTitle}</h3>
+                <button
+                  type="button"
+                  className={styles.closeBtn}
                   disabled={isSubmitting}
                   onClick={() => setShowTransferModal(false)}
+                  aria-label={t.common.closeModal}
                 >
-                  {t.common.cancel}
+                  <X size={20} />
                 </button>
-                <button
-                  type="submit"
-                  className={styles.saveBtn}
-                  disabled={
-                    isSubmitting ||
-                    !!(
+              </div>
+              <form className={styles.form} onSubmit={handleTransfer}>
+                <div className={styles.formGroup}>
+                  <label htmlFor="transfer-from">{t.bankroll.fromLabel} *</label>
+                  <select
+                    id="transfer-from"
+                    value={transferForm.fromId}
+                    onChange={(e) => {
+                      const newFrom = e.target.value;
+                      const fallbackTo = accounts.find((a) => a.id !== newFrom)?.id || '';
+                      setTransferForm((prev) => ({
+                        ...prev,
+                        fromId: newFrom,
+                        toId: prev.toId === newFrom ? fallbackTo : prev.toId,
+                      }));
+                    }}
+                    required
+                  >
+                    <option value="" disabled>
+                      {t.bankroll.selectOrigin}
+                    </option>
+                    {accounts.map((a) => (
+                      <option key={a.id} value={a.id}>
+                        {a.name} ({formatCurrency(a.balance, a.currency || currency)})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className={styles.formGroup}>
+                  <label htmlFor="transfer-to">{t.bankroll.toLabel} *</label>
+                  <select
+                    id="transfer-to"
+                    value={transferForm.toId}
+                    onChange={(e) => setTransferForm({ ...transferForm, toId: e.target.value })}
+                    required
+                  >
+                    <option value="" disabled>
+                      {t.bankroll.selectDestination}
+                    </option>
+                    {accounts
+                      .filter((a) => a.id !== transferForm.fromId)
+                      .map((a) => (
+                        <option key={a.id} value={a.id}>
+                          {a.name} ({formatCurrency(a.balance, a.currency || currency)})
+                        </option>
+                      ))}
+                  </select>
+                </div>
+                <div className={styles.formGroup}>
+                  <label htmlFor="transfer-amount">
+                    {t.bankroll.amountLabel} ({selectedFromAccount?.currency || currency}) *
+                  </label>
+                  <input
+                    id="transfer-amount"
+                    type="number"
+                    step="0.01"
+                    min="0.01"
+                    value={transferForm.amount}
+                    onChange={(e) => setTransferForm({ ...transferForm, amount: e.target.value })}
+                    placeholder="0.00"
+                    required
+                  />
+                  {isTransferOverBalance ? (
+                    <span className={styles.fieldError}>{t.bankroll.insufficientBalance}</span>
+                  ) : isTransferEmptyZeroBalance ? (
+                    <span className={styles.fieldHint}>{t.bankroll.zeroBalanceHint}</span>
+                  ) : null}
+                </div>
+                <div className={styles.formGroup}>
+                  <label htmlFor="transfer-date">{t.sessions.date} *</label>
+                  <input
+                    id="transfer-date"
+                    type="date"
+                    max={getTodayDateInput()}
+                    value={transferForm.date}
+                    onChange={(e) => setTransferForm({ ...transferForm, date: e.target.value })}
+                    required
+                  />
+                </div>
+                <div className={styles.formGroup}>
+                  <label htmlFor="transfer-notes">{t.sessions.notes}</label>
+                  <input
+                    id="transfer-notes"
+                    type="text"
+                    maxLength={500}
+                    value={transferForm.notes}
+                    onChange={(e) => setTransferForm({ ...transferForm, notes: e.target.value })}
+                    placeholder={t.bankroll.transferNotesPlaceholder}
+                  />
+                </div>
+                <div className={styles.modalFooter}>
+                  <button
+                    type="button"
+                    className={styles.cancelBtn}
+                    disabled={isSubmitting}
+                    onClick={() => setShowTransferModal(false)}
+                  >
+                    {t.common.cancel}
+                  </button>
+                  <button
+                    type="submit"
+                    className={styles.saveBtn}
+                    disabled={
+                      isSubmitting ||
                       !transferForm.fromId ||
                       !transferForm.toId ||
                       transferForm.fromId === transferForm.toId ||
-                      (transferForm.fromId &&
-                        parseFloat(transferForm.amount) >
-                          (accounts.find((a) => a.id === transferForm.fromId)?.balance || 0))
-                    )
-                  }
-                >
-                  {isSubmitting ? t.common.loading : t.bankroll.transfer}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
+                      isTransferOverBalance ||
+                      isTransferEmptyZeroBalance
+                    }
+                  >
+                    {isSubmitting ? t.common.loading : t.bankroll.transfer}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>,
+          document.body,
+        )}
 
       <SyncBalancesModal isOpen={showSyncModal} onClose={() => setShowSyncModal(false)} />
     </>

@@ -1,18 +1,35 @@
 'use client';
 
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import Link from 'next/link';
-import { Settings, User, Shield, Globe, Moon, CheckCircle2, AlertTriangle, FileSpreadsheet, FileJson, X, Trash2, ExternalLink, Cookie } from 'lucide-react';
+import {
+  Settings,
+  User,
+  Shield,
+  Globe,
+  CheckCircle2,
+  AlertTriangle,
+  FileSpreadsheet,
+  FileJson,
+  X,
+  Trash2,
+  ExternalLink,
+  Cookie,
+  RotateCcw,
+} from 'lucide-react';
 import { useSettingsStore } from '@/stores/settings-store';
 import { useProfileStore } from '@/stores/profile-store';
 import { useSessionStore } from '@/stores/session-store';
 import { useBankrollStore } from '@/stores/bankroll-store';
 import { useGoalsStore } from '@/stores/goals-store';
+import { useSocialStore } from '@/stores/social-store';
+import { socialService } from '@/lib/services/social-service';
 import { useI18n } from '@/i18n';
 import { cn, platformLabels, downloadCsv, downloadJson, getSessionProfit } from '@/lib/utils';
 import { Avatar } from '@/components/ui/Avatar';
 import { useToast } from '@/components/ui/Toast';
-import type { Currency, AppSettings, Platform, GameType, Locale } from '@/types';
+import type { Currency, AppSettings, Platform, GameType, Locale, PlayerProfile } from '@/types';
 import { supabase } from '@/lib/supabase';
 import { useRouter } from 'next/navigation';
 import { format } from 'date-fns';
@@ -62,59 +79,160 @@ const PRESET_AVATARS = [
 
 const USERNAME_REGEX = /^[a-zA-Z0-9_]{3,30}$/;
 
+function pickEditableProfile(p: PlayerProfile | null) {
+  if (!p) return null;
+  return {
+    username: p.username ?? '',
+    displayName: p.displayName ?? '',
+    bio: p.bio ?? '',
+    country: p.country ?? '',
+    yearsPlaying: p.yearsPlaying ?? 0,
+    primaryGameType: p.primaryGameType || 'mtt',
+    preferredStakes: p.preferredStakes ?? '',
+    avatar: p.avatar ?? '',
+    platforms: p.platforms ?? [],
+    privacy: p.privacy,
+  };
+}
+
 /**
  * SettingsPage — Application preferences, profile editing, GDPR exports, and account management.
  */
 export default function SettingsPage() {
-  const { t, locale, setLocale } = useI18n();
+  const { t, locale, setLocale, formatMessage } = useI18n();
   const { toast } = useToast();
   const router = useRouter();
 
-  const settings = useSettingsStore(s => s.settings);
-  const updateSettings = useSettingsStore(s => s.updateSettings);
+  const settings = useSettingsStore((s) => s.settings);
+  const setLocalSettingsOnly = useSettingsStore((s) => s.setLocalSettingsOnly);
 
-  const profile = useProfileStore(s => s.profile);
-  const updateProfile = useProfileStore(s => s.updateProfile);
+  const profile = useProfileStore((s) => s.profile);
+  const updateProfile = useProfileStore((s) => s.updateProfile);
 
-  const sessions = useSessionStore(s => s.sessions);
-  const accounts = useBankrollStore(s => s.accounts);
-  const transactions = useBankrollStore(s => s.transactions);
-  const goals = useGoalsStore(s => s.goals);
+  const sessions = useSessionStore((s) => s.sessions);
+  const accounts = useBankrollStore((s) => s.accounts);
+  const transactions = useBankrollStore((s) => s.transactions);
+  const goals = useGoalsStore((s) => s.goals);
 
   const [activeTab, setActiveTab] = useState<'general' | 'profile' | 'privacy'>('general');
-  const [localSettings, setLocalSettings] = useState<AppSettings>({ ...settings, locale: locale || settings.locale || 'en' });
+  const [localSettings, setLocalSettings] = useState<AppSettings>({
+    ...settings,
+    locale: locale || settings.locale || 'en',
+  });
   const [localProfile, setLocalProfile] = useState(profile);
   const [usernameError, setUsernameError] = useState<string | null>(null);
+  const [oauthAvatarUrl, setOauthAvatarUrl] = useState<string | null>(null);
 
   const [isSaved, setIsSaved] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
+  const [isExportingJson, setIsExportingJson] = useState(false);
   const [showAvatarPicker, setShowAvatarPicker] = useState(false);
+  const savedTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const prevDemoStatusRef = useRef(profile?.demoStatus);
 
   // Deletion modal state
   const [showDeleteModal, setShowDeleteModal] = useState(false);
   const [deleteConfirmInput, setDeleteConfirmInput] = useState('');
   const [isDeleting, setIsDeleting] = useState(false);
 
+  const profileChanged =
+    JSON.stringify(pickEditableProfile(localProfile)) !==
+    JSON.stringify(pickEditableProfile(profile));
+  const settingsChanged =
+    JSON.stringify(localSettings) !==
+    JSON.stringify({ ...settings, locale: locale || settings.locale || 'en' });
+  const isDirty = profileChanged || settingsChanged;
+
   useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    setLocalSettings({ ...settings, locale: locale || settings.locale || 'en' });
+    return () => {
+      if (savedTimeoutRef.current) clearTimeout(savedTimeoutRef.current);
+    };
+  }, []);
+
+  // Load Google OAuth avatar url if available for "Restore Google Photo"
+  useEffect(() => {
+    supabase.auth.getUser().then(({ data }) => {
+      const metaAvatar = data.user?.user_metadata?.avatar_url;
+      if (typeof metaAvatar === 'string' && metaAvatar.trim()) {
+        setOauthAvatarUrl(metaAvatar.trim());
+      }
+    });
+  }, []);
+
+  // Only sync external settings/profile when not dirty (or sync external TopBar locale toggle)
+  useEffect(() => {
+    if (!isDirty) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      setLocalSettings({ ...settings, locale: locale || settings.locale || 'en' });
+    } else if (locale && localSettings.locale !== locale) {
+      setLocalSettings((prev) => ({ ...prev, locale }));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [settings, locale]);
 
   useEffect(() => {
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    setLocalProfile(profile);
+    const demoJustCleared =
+      prevDemoStatusRef.current === 'active' && profile?.demoStatus === 'cleared';
+    prevDemoStatusRef.current = profile?.demoStatus;
+
+    if (!localProfile || !isDirty) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      setLocalProfile(profile);
+    } else if (profile) {
+      // Always sync server-authoritative fields even while dirty so Clear Demo is never undone
+      setLocalProfile((prev) =>
+        prev
+          ? {
+              ...prev,
+              demoStatus: profile.demoStatus,
+              achievements: profile.achievements,
+              achievementDates: profile.achievementDates,
+              ...(demoJustCleared ? { platforms: [] } : {}),
+            }
+          : profile
+      );
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [profile]);
 
-  const profileChanged = JSON.stringify(localProfile) !== JSON.stringify(profile);
-  const settingsChanged = JSON.stringify(localSettings) !== JSON.stringify({ ...settings, locale: locale || settings.locale || 'en' });
-  const isDirty = profileChanged || settingsChanged;
+  // Escape & scroll lock for Delete Account Modal
+  useEffect(() => {
+    if (!showDeleteModal) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !isDeleting) {
+        setShowDeleteModal(false);
+      }
+    };
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [showDeleteModal, isDeleting]);
 
-  // Validate username
+  const clearSavedBanner = useCallback(() => {
+    if (savedTimeoutRef.current) {
+      clearTimeout(savedTimeoutRef.current);
+      savedTimeoutRef.current = null;
+    }
+    setIsSaved(false);
+  }, []);
+
+  const handleDiscardChanges = useCallback(() => {
+    clearSavedBanner();
+    setLocalProfile(profile);
+    setLocalSettings({ ...settings, locale: locale || settings.locale || 'en' });
+    setUsernameError(null);
+  }, [clearSavedBanner, profile, settings, locale]);
+
   const handleUsernameChange = (raw: string) => {
+    clearSavedBanner();
     const cleaned = raw.replace(/\s+/g, '').replace(/^@/, '');
-    setLocalProfile(p => (p ? { ...p, username: cleaned } : p));
-    if (cleaned && !USERNAME_REGEX.test(cleaned)) {
-      setUsernameError(t.settings.invalidUsernameErr || 'Username must be 3–30 characters: letters, numbers, and underscores only.');
+    setLocalProfile((p) => (p ? { ...p, username: cleaned } : p));
+    if (!cleaned || !USERNAME_REGEX.test(cleaned)) {
+      setUsernameError(t.settings.invalidUsernameErr);
     } else {
       setUsernameError(null);
     }
@@ -125,63 +243,111 @@ export default function SettingsPage() {
 
     const normalizedUsername = (localProfile.username || '').trim().replace(/^@/, '');
     if (!USERNAME_REGEX.test(normalizedUsername)) {
-      setUsernameError(t.settings.invalidUsernameErr || 'Username must be 3–30 characters: letters, numbers, and underscores only.');
-      toast.error(t.settings.invalidUsernameErr || 'Invalid username format.');
+      setUsernameError(t.settings.invalidUsernameErr);
+      toast.error(t.settings.invalidUsernameErr);
       return;
+    }
+
+    const years = Number(localProfile.yearsPlaying ?? 0);
+    if (!Number.isFinite(years) || years < 0 || years > 100) {
+      toast.error(t.settings.yearsRangeError);
+      return;
+    }
+
+    const currencyChanged =
+      Boolean(localSettings.currency) && localSettings.currency !== settings.currency;
+    if (currencyChanged && typeof window !== 'undefined') {
+      const confirmed = window.confirm(t.settings.currencyFxWarning);
+      if (!confirmed) return;
     }
 
     setIsSaving(true);
     try {
+      await updateProfile(localProfile.id, {
+        username: normalizedUsername,
+        displayName: localProfile.displayName.trim() || normalizedUsername,
+        country: localProfile.country.trim(),
+        bio: localProfile.bio.trim(),
+        privacy: localProfile.privacy,
+        avatar: localProfile.avatar,
+        yearsPlaying: Math.round(years),
+        primaryGameType: localProfile.primaryGameType || 'mtt',
+        preferredStakes: localProfile.preferredStakes || '',
+        platforms: localProfile.platforms,
+        preferences: currencyChanged
+          ? { ...localSettings, currency: settings.currency }
+          : localSettings,
+        displayCurrency: currencyChanged ? settings.currency : localSettings.currency,
+      });
+
+      if (currencyChanged) {
+        await useBankrollStore.getState().updateAllAccountsCurrency(localSettings.currency);
+        const latestProfile = useProfileStore.getState().profile;
+        if (latestProfile && latestProfile.id === localProfile.id) {
+          useProfileStore.getState().setupProfile({
+            ...latestProfile,
+            displayCurrency: localSettings.currency,
+            preferences: localSettings,
+          });
+        }
+      }
+
       if (settingsChanged) {
-        updateSettings(localSettings);
+        setLocalSettingsOnly(localSettings);
         if (localSettings.locale && localSettings.locale !== locale) {
           setLocale(localSettings.locale as Locale);
         }
-        if (localSettings.currency && localSettings.currency !== settings.currency) {
-          await useBankrollStore.getState().updateAllAccountsCurrency(localSettings.currency);
-        }
       }
 
-      if (profileChanged || settingsChanged) {
-        await updateProfile(localProfile.id, {
-          username: normalizedUsername,
-          displayName: localProfile.displayName.trim() || normalizedUsername,
-          country: localProfile.country,
-          bio: localProfile.bio,
-          privacy: localProfile.privacy,
-          avatar: localProfile.avatar,
-          yearsPlaying: localProfile.yearsPlaying,
-          primaryGameType: localProfile.primaryGameType,
-          preferredStakes: localProfile.preferredStakes,
-          platforms: localProfile.platforms,
-          preferences: localSettings,
-        });
+      // Explicitly sync form drafts with committed store state so sticky save bar never loops
+      const savedProfile = useProfileStore.getState().profile;
+      const savedSettings = useSettingsStore.getState().settings;
+      if (savedProfile) {
+        setLocalProfile(savedProfile);
       }
+      setLocalSettings({
+        ...savedSettings,
+        locale: (localSettings.locale as Locale) || savedSettings.locale || 'en',
+      });
 
+      clearSavedBanner();
       setIsSaved(true);
-      toast.success(t.settings.savedToast || 'Settings saved successfully!');
-      setTimeout(() => setIsSaved(false), 3000);
+      toast.success(t.settings.savedToast);
+      savedTimeoutRef.current = setTimeout(() => setIsSaved(false), 3000);
     } catch (err) {
       console.error('Failed to save settings:', err);
-      toast.error(t.settings.saveErrorToast || 'Could not save profile changes. Username might already be taken.');
+      const pgErr = err as { code?: string; message?: string } | null;
+      const isUniqueUsernameErr =
+        pgErr?.code === '23505' ||
+        (typeof pgErr?.message === 'string' &&
+          (pgErr.message.includes('idx_profiles_username_lower') ||
+            pgErr.message.includes('profiles_username_key') ||
+            pgErr.message.toLowerCase().includes('duplicate key')));
+      if (isUniqueUsernameErr) {
+        setUsernameError(t.settings.saveErrorToast);
+        toast.error(t.settings.saveErrorToast);
+      } else {
+        toast.error(t.settings.saveGenericError);
+      }
     } finally {
       setIsSaving(false);
     }
   };
 
   const handleSettingChange = <K extends keyof AppSettings>(key: K, value: AppSettings[K]) => {
-    setLocalSettings(prev => ({ ...prev, [key]: value }));
+    clearSavedBanner();
+    setLocalSettings((prev) => ({ ...prev, [key]: value }));
   };
 
   // ── GDPR Portability Exports ──
   const handleExportSessionsCsv = useCallback(() => {
-    const rows = sessions.map(s => {
+    const rows = sessions.map((s) => {
       const profit = getSessionProfit(s);
       const roi = s.totalBuyIns > 0 ? ((profit / s.totalBuyIns) * 100).toFixed(2) : '0.00';
       const abi = s.eventCount > 0 ? (s.totalBuyIns / s.eventCount).toFixed(2) : '0.00';
       return [
         s.date,
-        s.platforms.map(p => platformLabels[p] || p).join(' | '),
+        s.platforms.map((p) => platformLabels[p] || p).join(' | '),
         s.duration,
         s.eventCount,
         s.cashesCount,
@@ -196,64 +362,124 @@ export default function SettingsPage() {
 
     downloadCsv(
       `grindhub-sessions-${format(new Date(), 'yyyy-MM-dd')}.csv`,
-      ['Date', 'Platforms', 'Duration_Min', 'Events_MTT', 'Cashes_ITM', 'Total_BuyIns', 'Total_Cashes', 'Net_Profit', 'ROI_Pct', 'Session_ABI', 'Notes'],
+      [
+        'Date',
+        'Platforms',
+        'Duration_Min',
+        'Events_MTT',
+        'Cashes_ITM',
+        'Total_BuyIns',
+        'Total_Cashes',
+        'Net_Profit',
+        'ROI_Pct',
+        'Session_ABI',
+        'Notes',
+      ],
       rows
     );
     toast.success(t.settings.exportSuccess);
   }, [sessions, toast, t.settings.exportSuccess]);
 
   const handleExportBankrollCsv = useCallback(() => {
-    const accountMap = new Map(accounts.map(a => [a.id, a.name]));
-    const rows = transactions.map(tx => [
-      tx.date,
-      accountMap.get(tx.accountId) || tx.accountId,
-      tx.type,
-      tx.amount.toFixed(2),
-      tx.sessionId || '',
-      tx.transferGroupId || '',
-      tx.notes || '',
-    ]);
+    const accountMap = new Map(accounts.map((a) => [a.id, a.name]));
+    const rows = transactions.map((tx) => {
+      const signedAmount =
+        tx.type === 'withdrawal'
+          ? -Math.abs(tx.amount)
+          : tx.type === 'deposit'
+            ? Math.abs(tx.amount)
+            : tx.amount;
+      return [
+        tx.date,
+        accountMap.get(tx.accountId) || tx.accountId,
+        tx.type,
+        signedAmount.toFixed(2),
+        tx.sessionId || '',
+        tx.transferGroupId || '',
+        tx.notes || '',
+      ];
+    });
 
     downloadCsv(
       `grindhub-bankroll-ledger-${format(new Date(), 'yyyy-MM-dd')}.csv`,
-      ['Date', 'Account', 'Transaction_Type', 'Amount', 'Session_ID', 'Paired_Transfer_ID', 'Notes'],
+      [
+        'Date',
+        'Account',
+        'Transaction_Type',
+        'Amount',
+        'Session_ID',
+        'Paired_Transfer_ID',
+        'Notes',
+      ],
       rows
     );
     toast.success(t.settings.exportSuccess);
   }, [accounts, transactions, toast, t.settings.exportSuccess]);
 
-  const handleExportFullJson = useCallback(() => {
-    const payload = {
-      exportDate: new Date().toISOString(),
-      platformVersion: 'GrindHub v2.0 Production',
-      profile,
-      settings: localSettings,
-      sessions,
-      bankrollAccounts: accounts,
-      bankrollTransactions: transactions,
-      goals,
-    };
+  const handleExportFullJson = useCallback(async () => {
+    if (isExportingJson) return;
+    setIsExportingJson(true);
+    try {
+      const [socialExport, authUserRes] = await Promise.all([
+        profile?.id ? socialService.fetchUserSocialExport(profile.id) : Promise.resolve(null),
+        supabase.auth.getUser(),
+      ]);
+      const payload = {
+        exportDate: new Date().toISOString(),
+        platformVersion: 'GrindHub v2.0 Production',
+        authEmail: authUserRes.data.user?.email ?? null,
+        profile,
+        settings,
+        sessions,
+        bankrollAccounts: accounts,
+        bankrollTransactions: transactions,
+        goals,
+        socialPosts: socialExport?.posts || [],
+        socialComments: socialExport?.comments || [],
+        socialKudos: socialExport?.kudos || [],
+        socialFollows: socialExport?.following || [],
+      };
 
-    downloadJson(`grindhub-complete-backup-${format(new Date(), 'yyyy-MM-dd')}.json`, payload);
-    toast.success(t.settings.exportSuccess);
-  }, [profile, localSettings, sessions, accounts, transactions, goals, toast, t.settings.exportSuccess]);
+      downloadJson(`grindhub-complete-backup-${format(new Date(), 'yyyy-MM-dd')}.json`, payload);
+      toast.success(t.settings.exportSuccess);
+    } catch (err) {
+      console.error('Failed to export full JSON backup:', err);
+      toast.error(t.common.error);
+    } finally {
+      setIsExportingJson(false);
+    }
+  }, [
+    isExportingJson,
+    profile,
+    settings,
+    sessions,
+    accounts,
+    transactions,
+    goals,
+    toast,
+    t.settings.exportSuccess,
+    t.common.error,
+  ]);
 
   // ── Account Deletion ──
-  const expectedConfirmation = locale === 'it' ? 'ELIMINA' : 'DELETE';
-  const isDeleteConfirmed = deleteConfirmInput.trim().toUpperCase() === expectedConfirmation;
+  const expectedConfirmation = t.settings.confirmWord;
+  const isDeleteConfirmed =
+    deleteConfirmInput.trim().toUpperCase() === expectedConfirmation.toUpperCase();
 
   const executeDeleteAccount = async () => {
     if (!isDeleteConfirmed || isDeleting) return;
 
     setIsDeleting(true);
     try {
-      const { data: { session } } = await supabase.auth.getSession();
+      const {
+        data: { session },
+      } = await supabase.auth.getSession();
       if (!session) throw new Error('Not authenticated');
 
       const res = await fetch('/api/user/delete', {
         method: 'DELETE',
         headers: {
-          'Authorization': `Bearer ${session.access_token}`,
+          Authorization: `Bearer ${session.access_token}`,
         },
       });
 
@@ -261,10 +487,25 @@ export default function SettingsPage() {
         throw new Error(t.settings.deleteServerErr);
       }
 
-      await supabase.auth.signOut();
+      try {
+        await supabase.auth.signOut({ scope: 'local' });
+      } catch {
+        // Ignore post-deletion signOut errors because server already deleted the user
+      }
+      useSessionStore.getState().setSessions([]);
+      useBankrollStore.getState().setAccounts([]);
+      useBankrollStore.getState().setTransactions([]);
+      useGoalsStore.getState().setGoals([]);
+      useGoalsStore.getState().setAchievements([]);
+      useSocialStore.getState().resetSocialState();
+      useProfileStore.getState().setupProfile(null);
+      useProfileStore.getState().setPlayers([]);
+      useSettingsStore.getState().resetSettings();
       if (typeof window !== 'undefined') {
         window.localStorage.clear();
+        window.sessionStorage.clear();
       }
+      setShowDeleteModal(false);
       toast.info(t.settings.deleteSuccessToast);
       router.push('/login');
     } catch (err) {
@@ -274,7 +515,233 @@ export default function SettingsPage() {
     }
   };
 
-  if (!localProfile) return null;
+  if (!localProfile) {
+    return (
+      <div
+        className="page-container"
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          minHeight: '40vh',
+          color: 'var(--text-muted)',
+        }}
+      >
+        {t.common.loading}
+      </div>
+    );
+  }
+
+  const currencySymbol =
+    localSettings.currency === 'USD' ? '$' : localSettings.currency === 'GBP' ? '£' : '€';
+
+  const stickySaveBarNode =
+    typeof document !== 'undefined' && (isDirty || isSaved)
+      ? createPortal(
+          isDirty && !isSaved ? (
+            <div className={styles.stickySaveBar}>
+              <div className={styles.stickySaveBarText}>
+                <AlertTriangle size={18} color="var(--accent-gold)" />
+                <span>{t.settings.unsavedChanges}</span>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <button
+                  type="button"
+                  onClick={handleDiscardChanges}
+                  disabled={isSaving}
+                  style={{
+                    padding: '8px 14px',
+                    borderRadius: 'var(--radius-md)',
+                    background: 'var(--bg-tertiary)',
+                    border: '1px solid var(--border-primary)',
+                    color: 'var(--text-secondary)',
+                    fontSize: '13px',
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                  }}
+                >
+                  {t.settings.discardChanges}
+                </button>
+                <button
+                  type="button"
+                  className={styles.saveBtn}
+                  onClick={handleSave}
+                  disabled={isSaving || !!usernameError}
+                >
+                  {isSaving ? t.settings.savingBtn : t.settings.saveChangesBtn}
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div
+              className={styles.stickySaveBar}
+              style={{
+                background: 'rgba(16, 185, 129, 0.95)',
+                borderColor: 'var(--accent-green)',
+              }}
+            >
+              <div className={styles.stickySaveBarText} style={{ color: '#fff' }}>
+                <CheckCircle2 size={18} />
+                <span>{t.settings.savedToast}</span>
+              </div>
+            </div>
+          ),
+          document.body
+        )
+      : null;
+
+  const deleteModalNode =
+    showDeleteModal && typeof document !== 'undefined'
+      ? createPortal(
+          <div
+            className={styles.deleteModalOverlay}
+            onClick={() => {
+              if (!isDeleting) setShowDeleteModal(false);
+            }}
+            role="dialog"
+            aria-modal="true"
+            aria-label={t.settings.deleteModalTitle}
+          >
+            <div
+              style={{
+                background: 'var(--bg-secondary)',
+                border: '1px solid rgba(239, 68, 68, 0.4)',
+                borderRadius: 'var(--radius-lg)',
+                maxWidth: '460px',
+                width: '100%',
+                padding: '24px',
+                boxShadow: '0 20px 40px rgba(0,0,0,0.6)',
+              }}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  marginBottom: '16px',
+                }}
+              >
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '10px',
+                    color: 'var(--accent-red)',
+                  }}
+                >
+                  <AlertTriangle size={22} />
+                  <h3 style={{ fontSize: '18px', fontWeight: 700, margin: 0 }}>
+                    {t.settings.deleteModalTitle}
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  disabled={isDeleting}
+                  onClick={() => setShowDeleteModal(false)}
+                  aria-label={t.common.closeModal}
+                  style={{
+                    background: 'none',
+                    border: 'none',
+                    color: 'var(--text-muted)',
+                    cursor: 'pointer',
+                  }}
+                >
+                  <X size={20} />
+                </button>
+              </div>
+
+              <p
+                style={{
+                  fontSize: '13px',
+                  color: 'var(--text-secondary)',
+                  lineHeight: 1.5,
+                  marginBottom: '16px',
+                }}
+              >
+                {t.settings.deleteModalWarning}
+              </p>
+
+              <div style={{ marginBottom: '20px' }}>
+                <label
+                  style={{
+                    display: 'block',
+                    fontSize: '12px',
+                    fontWeight: 600,
+                    color: 'var(--text-primary)',
+                    marginBottom: '8px',
+                  }}
+                >
+                  {t.settings.typeToConfirm}{' '}
+                  <strong style={{ color: 'var(--accent-red)', letterSpacing: '1px' }}>
+                    {expectedConfirmation}
+                  </strong>
+                </label>
+                <input
+                  type="text"
+                  value={deleteConfirmInput}
+                  onChange={(e) => setDeleteConfirmInput(e.target.value)}
+                  placeholder={expectedConfirmation}
+                  style={{
+                    width: '100%',
+                    padding: '10px 14px',
+                    borderRadius: 'var(--radius-md)',
+                    background: 'var(--bg-tertiary)',
+                    border: '1px solid var(--border-primary)',
+                    color: 'var(--text-primary)',
+                    fontSize: '14px',
+                    fontFamily: 'var(--font-mono)',
+                  }}
+                  autoFocus
+                />
+              </div>
+
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
+                <button
+                  type="button"
+                  disabled={isDeleting}
+                  onClick={() => setShowDeleteModal(false)}
+                  style={{
+                    padding: '8px 16px',
+                    borderRadius: 'var(--radius-md)',
+                    fontSize: '13px',
+                    background: 'var(--bg-glass)',
+                    border: '1px solid var(--border-primary)',
+                    color: 'var(--text-secondary)',
+                    cursor: 'pointer',
+                  }}
+                >
+                  {t.common.cancel}
+                </button>
+                <button
+                  type="button"
+                  onClick={executeDeleteAccount}
+                  disabled={!isDeleteConfirmed || isDeleting}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                    padding: '8px 18px',
+                    borderRadius: 'var(--radius-md)',
+                    fontSize: '13px',
+                    fontWeight: 600,
+                    background: isDeleteConfirmed
+                      ? 'var(--accent-red)'
+                      : 'rgba(239, 68, 68, 0.2)',
+                    color: isDeleteConfirmed ? '#fff' : 'rgba(255, 255, 255, 0.4)',
+                    border: 'none',
+                    cursor: isDeleteConfirmed && !isDeleting ? 'pointer' : 'not-allowed',
+                  }}
+                >
+                  <Trash2 size={14} />
+                  {isDeleting ? t.settings.deletingBtn : t.settings.deleteAccountBtn}
+                </button>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )
+      : null;
 
   return (
     <div className="page-container">
@@ -288,13 +755,25 @@ export default function SettingsPage() {
       <div className={styles.layout}>
         {/* Sidebar Nav */}
         <div className={styles.navSidebar}>
-          <button className={cn(styles.navBtn, activeTab === 'general' && styles.activeNav)} onClick={() => setActiveTab('general')}>
+          <button
+            type="button"
+            className={cn(styles.navBtn, activeTab === 'general' && styles.activeNav)}
+            onClick={() => setActiveTab('general')}
+          >
             <Globe size={18} /> {t.settings.general}
           </button>
-          <button className={cn(styles.navBtn, activeTab === 'profile' && styles.activeNav)} onClick={() => setActiveTab('profile')}>
+          <button
+            type="button"
+            className={cn(styles.navBtn, activeTab === 'profile' && styles.activeNav)}
+            onClick={() => setActiveTab('profile')}
+          >
             <User size={18} /> {t.settings.profile}
           </button>
-          <button className={cn(styles.navBtn, activeTab === 'privacy' && styles.activeNav)} onClick={() => setActiveTab('privacy')}>
+          <button
+            type="button"
+            className={cn(styles.navBtn, activeTab === 'privacy' && styles.activeNav)}
+            onClick={() => setActiveTab('privacy')}
+          >
             <Shield size={18} /> {t.settings.privacy}
           </button>
         </div>
@@ -303,14 +782,19 @@ export default function SettingsPage() {
         <div className={styles.content}>
           {/* General Tab */}
           {activeTab === 'general' && (
-            <div className={styles.section} style={{ animation: 'fadeInUp 0.3s ease' }}>
+            <div className={styles.section}>
               <h2 className={styles.sectionTitle}>{t.settings.preferencesTitle}</h2>
 
               <div className={styles.card}>
                 <div className={styles.formRow}>
                   <div className={styles.formGroup}>
                     <label>{t.settings.currency}</label>
-                    <select value={localSettings.currency} onChange={e => handleSettingChange('currency', e.target.value as Currency)}>
+                    <select
+                      value={localSettings.currency}
+                      onChange={(e) =>
+                        handleSettingChange('currency', e.target.value as Currency)
+                      }
+                    >
                       <option value="EUR">Euro (€)</option>
                       <option value="USD">US Dollar ($)</option>
                       <option value="GBP">British Pound (£)</option>
@@ -321,7 +805,10 @@ export default function SettingsPage() {
                   </div>
                   <div className={styles.formGroup}>
                     <label>{t.settings.language}</label>
-                    <select value={localSettings.locale || 'en'} onChange={e => handleSettingChange('locale', e.target.value as Locale)}>
+                    <select
+                      value={localSettings.locale || 'en'}
+                      onChange={(e) => handleSettingChange('locale', e.target.value as Locale)}
+                    >
                       <option value="en">English (EN)</option>
                       <option value="it">Italiano (IT)</option>
                     </select>
@@ -334,26 +821,18 @@ export default function SettingsPage() {
                 <div className={styles.formRow} style={{ marginTop: '16px' }}>
                   <div className={styles.formGroup}>
                     <label>{t.settings.defaultPlatform}</label>
-                    <select value={localSettings.defaultPlatform || 'pokerstars'} onChange={e => handleSettingChange('defaultPlatform', e.target.value as Platform)}>
+                    <select
+                      value={localSettings.defaultPlatform || 'pokerstars'}
+                      onChange={(e) =>
+                        handleSettingChange('defaultPlatform', e.target.value as Platform)
+                      }
+                    >
                       {Object.entries(platformLabels).map(([key, label]) => (
-                        <option key={key} value={key}>{label}</option>
+                        <option key={key} value={key}>
+                          {label}
+                        </option>
                       ))}
                     </select>
-                  </div>
-                </div>
-
-                <div className={styles.divider} />
-
-                <div className={styles.formGroup}>
-                  <label>{t.settings.themeLabel}</label>
-                  <div className={styles.themeToggle}>
-                    <button
-                      type="button"
-                      className={cn(styles.themeBtn, localSettings.theme === 'dark' && styles.activeTheme)}
-                      onClick={() => handleSettingChange('theme', 'dark')}
-                    >
-                      <Moon size={18} /> {t.settings.darkMode}
-                    </button>
                   </div>
                 </div>
 
@@ -368,7 +847,9 @@ export default function SettingsPage() {
                     <input
                       type="checkbox"
                       checked={localSettings.autoShareSessions}
-                      onChange={e => handleSettingChange('autoShareSessions', e.target.checked)}
+                      onChange={(e) =>
+                        handleSettingChange('autoShareSessions', e.target.checked)
+                      }
                     />
                     <span className={styles.slider}></span>
                   </label>
@@ -380,7 +861,13 @@ export default function SettingsPage() {
                 {t.settings.gdprDataTitle}
               </h2>
               <div className={styles.card}>
-                <p style={{ fontSize: '13px', color: 'var(--text-secondary)', marginBottom: '16px' }}>
+                <p
+                  style={{
+                    fontSize: '13px',
+                    color: 'var(--text-secondary)',
+                    marginBottom: '16px',
+                  }}
+                >
                   {t.settings.gdprDataDesc}
                 </p>
 
@@ -389,10 +876,18 @@ export default function SettingsPage() {
                     type="button"
                     onClick={handleExportSessionsCsv}
                     style={{
-                      display: 'inline-flex', alignItems: 'center', gap: '8px',
-                      padding: '10px 16px', borderRadius: 'var(--radius-md)', fontSize: '13px', fontWeight: 600,
-                      background: 'var(--bg-glass)', border: '1px solid var(--border-primary)', color: 'var(--text-primary)',
-                      cursor: 'pointer', transition: 'all 0.15s ease'
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '8px',
+                      padding: '10px 16px',
+                      borderRadius: 'var(--radius-md)',
+                      fontSize: '13px',
+                      fontWeight: 600,
+                      background: 'var(--bg-glass)',
+                      border: '1px solid var(--border-primary)',
+                      color: 'var(--text-primary)',
+                      cursor: 'pointer',
+                      transition: 'all 0.15s ease',
                     }}
                   >
                     <FileSpreadsheet size={16} className="text-blue" />
@@ -403,10 +898,18 @@ export default function SettingsPage() {
                     type="button"
                     onClick={handleExportBankrollCsv}
                     style={{
-                      display: 'inline-flex', alignItems: 'center', gap: '8px',
-                      padding: '10px 16px', borderRadius: 'var(--radius-md)', fontSize: '13px', fontWeight: 600,
-                      background: 'var(--bg-glass)', border: '1px solid var(--border-primary)', color: 'var(--text-primary)',
-                      cursor: 'pointer', transition: 'all 0.15s ease'
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '8px',
+                      padding: '10px 16px',
+                      borderRadius: 'var(--radius-md)',
+                      fontSize: '13px',
+                      fontWeight: 600,
+                      background: 'var(--bg-glass)',
+                      border: '1px solid var(--border-primary)',
+                      color: 'var(--text-primary)',
+                      cursor: 'pointer',
+                      transition: 'all 0.15s ease',
                     }}
                   >
                     <FileSpreadsheet size={16} className="text-green" />
@@ -415,16 +918,25 @@ export default function SettingsPage() {
 
                   <button
                     type="button"
+                    disabled={isExportingJson}
                     onClick={handleExportFullJson}
                     style={{
-                      display: 'inline-flex', alignItems: 'center', gap: '8px',
-                      padding: '10px 16px', borderRadius: 'var(--radius-md)', fontSize: '13px', fontWeight: 600,
-                      background: 'var(--accent-purple-bg)', border: '1px solid var(--accent-purple)', color: 'var(--accent-purple)',
-                      cursor: 'pointer', transition: 'all 0.15s ease'
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '8px',
+                      padding: '10px 16px',
+                      borderRadius: 'var(--radius-md)',
+                      fontSize: '13px',
+                      fontWeight: 600,
+                      background: 'var(--accent-purple-bg)',
+                      border: '1px solid var(--accent-purple)',
+                      color: 'var(--accent-purple)',
+                      cursor: isExportingJson ? 'wait' : 'pointer',
+                      transition: 'all 0.15s ease',
                     }}
                   >
                     <FileJson size={16} />
-                    {t.settings.exportFullJson}
+                    {isExportingJson ? t.settings.exportingJson : t.settings.exportFullJson}
                   </button>
                 </div>
               </div>
@@ -433,33 +945,78 @@ export default function SettingsPage() {
 
           {/* Profile Tab */}
           {activeTab === 'profile' && (
-            <div className={styles.section} style={{ animation: 'fadeInUp 0.3s ease' }}>
+            <div className={styles.section}>
               <h2 className={styles.sectionTitle}>{t.settings.profileInfoTitle}</h2>
 
               <div className={styles.card}>
                 <div className={styles.avatarSection}>
-                  <Avatar name={localProfile.displayName} src={localProfile.avatar} size="xl" showBorder />
+                  <Avatar
+                    name={localProfile.displayName}
+                    src={localProfile.avatar}
+                    size="xl"
+                    showBorder
+                  />
                   <div className={styles.avatarInfo}>
                     <span className={styles.avatarLabel}>@{localProfile.username}</span>
-                    <button type="button" className={styles.uploadBtn} onClick={() => setShowAvatarPicker(!showAvatarPicker)}>
-                      {t.settings.changeAvatar}
-                    </button>
+                    <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                      <button
+                        type="button"
+                        className={styles.uploadBtn}
+                        onClick={() => setShowAvatarPicker(!showAvatarPicker)}
+                      >
+                        {t.settings.changeAvatar}
+                      </button>
+                      {oauthAvatarUrl && localProfile.avatar !== oauthAvatarUrl && (
+                        <button
+                          type="button"
+                          className={styles.uploadBtn}
+                          onClick={() => {
+                            clearSavedBanner();
+                            setLocalProfile((p) => (p ? { ...p, avatar: oauthAvatarUrl } : p));
+                          }}
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '6px',
+                          }}
+                        >
+                          <RotateCcw size={13} /> {t.settings.restoreGoogleAvatar}
+                        </button>
+                      )}
+                    </div>
                   </div>
                 </div>
 
                 {showAvatarPicker && (
-                  <div className={styles.avatarPickerGrid} style={{ marginTop: '16px', padding: '16px', background: 'rgba(0,0,0,0.2)', borderRadius: '8px', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(60px, 1fr))', gap: '12px' }}>
+                  <div className={styles.avatarPickerGrid}>
                     {PRESET_AVATARS.map((url, i) => (
-                      <div
+                      <button
+                        type="button"
                         key={i}
-                        style={{ cursor: 'pointer', borderRadius: '50%', overflow: 'hidden', border: localProfile.avatar === url ? '2px solid var(--accent-blue)' : '2px solid transparent', transition: 'all 0.2s' }}
+                        aria-label={`Avatar ${i + 1}`}
+                        style={{
+                          cursor: 'pointer',
+                          borderRadius: '50%',
+                          overflow: 'hidden',
+                          padding: 0,
+                          background: 'transparent',
+                          border:
+                            localProfile.avatar === url
+                              ? '2px solid var(--accent-blue)'
+                              : '2px solid transparent',
+                          transition: 'all 0.2s',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                        }}
                         onClick={() => {
-                          setLocalProfile(p => (p ? { ...p, avatar: url } : p));
+                          clearSavedBanner();
+                          setLocalProfile((p) => (p ? { ...p, avatar: url } : p));
                           setShowAvatarPicker(false);
                         }}
                       >
                         <Avatar name={localProfile.displayName} src={url} size="lg" />
-                      </div>
+                      </button>
                     ))}
                   </div>
                 )}
@@ -471,24 +1028,43 @@ export default function SettingsPage() {
                     <label>{t.settings.displayNameLabel}</label>
                     <input
                       type="text"
+                      maxLength={80}
                       value={localProfile.displayName}
-                      onChange={e => setLocalProfile(p => (p ? { ...p, displayName: e.target.value } : p))}
+                      onChange={(e) => {
+                        clearSavedBanner();
+                        setLocalProfile((p) =>
+                          p ? { ...p, displayName: e.target.value } : p
+                        );
+                      }}
                     />
                   </div>
                   <div className={styles.formGroup}>
                     <label>{t.settings.usernameLabel}</label>
                     <input
                       type="text"
+                      maxLength={30}
                       value={localProfile.username || ''}
-                      onChange={e => handleUsernameChange(e.target.value)}
+                      onChange={(e) => handleUsernameChange(e.target.value)}
                       placeholder={t.settings.usernamePlaceholder}
                     />
                     {usernameError ? (
-                      <span style={{ fontSize: '11px', color: 'var(--accent-red)', marginTop: '4px' }}>
+                      <span
+                        style={{
+                          fontSize: '11px',
+                          color: 'var(--accent-red)',
+                          marginTop: '4px',
+                        }}
+                      >
                         {usernameError}
                       </span>
                     ) : (
-                      <span style={{ fontSize: '11px', color: 'var(--text-muted)', marginTop: '4px' }}>
+                      <span
+                        style={{
+                          fontSize: '11px',
+                          color: 'var(--text-muted)',
+                          marginTop: '4px',
+                        }}
+                      >
                         {t.settings.usernameHint}
                       </span>
                     )}
@@ -500,8 +1076,12 @@ export default function SettingsPage() {
                     <label>{t.settings.countryLabel}</label>
                     <input
                       type="text"
+                      maxLength={60}
                       value={localProfile.country || ''}
-                      onChange={e => setLocalProfile(p => (p ? { ...p, country: e.target.value } : p))}
+                      onChange={(e) => {
+                        clearSavedBanner();
+                        setLocalProfile((p) => (p ? { ...p, country: e.target.value } : p));
+                      }}
                       placeholder={t.settings.countryPlaceholder}
                     />
                   </div>
@@ -511,16 +1091,18 @@ export default function SettingsPage() {
                   <label>{t.settings.bioLabel}</label>
                   <textarea
                     rows={3}
+                    maxLength={400}
                     value={localProfile.bio || ''}
-                    onChange={e => setLocalProfile(p => (p ? { ...p, bio: e.target.value } : p))}
+                    onChange={(e) => {
+                      clearSavedBanner();
+                      setLocalProfile((p) => (p ? { ...p, bio: e.target.value } : p));
+                    }}
                     placeholder={t.settings.bioPlaceholder}
                   />
                 </div>
 
                 <div className={styles.divider} />
-                <h3 className={styles.sectionSubtitle} style={{ marginBottom: '16px', fontSize: '1.1rem', color: 'var(--text-primary)' }}>
-                  {t.settings.gamingProfileTitle}
-                </h3>
+                <h3 className={styles.subTitle}>{t.settings.gamingProfileTitle}</h3>
 
                 <div className={styles.formRow}>
                   <div className={styles.formGroup}>
@@ -528,9 +1110,16 @@ export default function SettingsPage() {
                     <input
                       type="number"
                       min="0"
-                      max="50"
-                      value={localProfile.yearsPlaying || 0}
-                      onChange={e => setLocalProfile(p => (p ? { ...p, yearsPlaying: parseInt(e.target.value) || 0 } : p))}
+                      max="100"
+                      value={localProfile.yearsPlaying ?? 0}
+                      onChange={(e) => {
+                        clearSavedBanner();
+                        const parsed = parseInt(e.target.value, 10);
+                        const clamped = Number.isFinite(parsed)
+                          ? Math.min(100, Math.max(0, parsed))
+                          : 0;
+                        setLocalProfile((p) => (p ? { ...p, yearsPlaying: clamped } : p));
+                      }}
                     />
                   </div>
 
@@ -538,12 +1127,14 @@ export default function SettingsPage() {
                     <label>{t.settings.mainGameLabel}</label>
                     <select
                       value={localProfile.primaryGameType || 'mtt'}
-                      onChange={e => setLocalProfile(p => (p ? { ...p, primaryGameType: e.target.value as GameType } : p))}
+                      onChange={(e) => {
+                        clearSavedBanner();
+                        setLocalProfile((p) =>
+                          p ? { ...p, primaryGameType: e.target.value as GameType } : p
+                        );
+                      }}
                     >
                       <option value="mtt">{t.settings.gameTypeMtt}</option>
-                      <option value="cash" disabled>{t.settings.gameTypeCashSoon}</option>
-                      <option value="sng" disabled>{t.settings.gameTypeSngSoon}</option>
-                      <option value="spin" disabled>{t.settings.gameTypeSpinSoon}</option>
                     </select>
                   </div>
                 </div>
@@ -552,20 +1143,27 @@ export default function SettingsPage() {
                   <div className={styles.formGroup}>
                     <label>{t.settings.preferredStakesLabel}</label>
                     <select
-                      value={localProfile.preferredStakes || 'Low'}
-                      onChange={e => setLocalProfile(p => (p ? { ...p, preferredStakes: e.target.value } : p))}
-                    >
-                      {(() => {
-                        const sym = localSettings.currency === 'USD' ? '$' : localSettings.currency === 'GBP' ? '£' : '€';
-                        return (
-                          <>
-                            <option value="Micro">Micro (&lt; {sym}5)</option>
-                            <option value="Low">Low ({sym}5 - {sym}20)</option>
-                            <option value="Mid">Mid ({sym}20 - {sym}100)</option>
-                            <option value="High">High ({sym}100+)</option>
-                          </>
+                      value={localProfile.preferredStakes || ''}
+                      onChange={(e) => {
+                        clearSavedBanner();
+                        setLocalProfile((p) =>
+                          p ? { ...p, preferredStakes: e.target.value } : p
                         );
-                      })()}
+                      }}
+                    >
+                      <option value="">{t.profile.anyStakes}</option>
+                      <option value="Micro">
+                        {formatMessage('settings.stakesMicro', { sym: currencySymbol })}
+                      </option>
+                      <option value="Low">
+                        {formatMessage('settings.stakesLow', { sym: currencySymbol })}
+                      </option>
+                      <option value="Mid">
+                        {formatMessage('settings.stakesMid', { sym: currencySymbol })}
+                      </option>
+                      <option value="High">
+                        {formatMessage('settings.stakesHigh', { sym: currencySymbol })}
+                      </option>
                     </select>
                   </div>
                 </div>
@@ -573,38 +1171,47 @@ export default function SettingsPage() {
                 <div className={styles.formGroup}>
                   <label>{t.settings.activeRoomsLabel}</label>
                   <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', marginTop: '6px' }}>
-                    {(Object.entries(platformLabels) as [Platform, string][]).map(([platKey, platLabel]) => {
-                      const isSelected = (localProfile.platforms || []).includes(platKey);
-                      return (
-                        <button
-                          key={platKey}
-                          type="button"
-                          onClick={() => {
-                            setLocalProfile(p => {
-                              if (!p) return p;
-                              const current = p.platforms || [];
-                              const next = current.includes(platKey)
-                                ? current.filter(x => x !== platKey)
-                                : [...current, platKey];
-                              return { ...p, platforms: next };
-                            });
-                          }}
-                          style={{
-                            padding: '6px 12px',
-                            borderRadius: 'var(--radius-md)',
-                            fontSize: '12px',
-                            fontWeight: 600,
-                            cursor: 'pointer',
-                            transition: 'all 0.15s ease',
-                            background: isSelected ? 'var(--accent-blue-bg)' : 'var(--bg-tertiary)',
-                            color: isSelected ? 'var(--accent-blue)' : 'var(--text-secondary)',
-                            border: `1px solid ${isSelected ? 'var(--accent-blue)' : 'var(--border-primary)'}`,
-                          }}
-                        >
-                          {platLabel}
-                        </button>
-                      );
-                    })}
+                    {(Object.entries(platformLabels) as [Platform, string][]).map(
+                      ([platKey, platLabel]) => {
+                        const isSelected = (localProfile.platforms || []).includes(platKey);
+                        return (
+                          <button
+                            key={platKey}
+                            type="button"
+                            onClick={() => {
+                              clearSavedBanner();
+                              setLocalProfile((p) => {
+                                if (!p) return p;
+                                const current = p.platforms || [];
+                                const next = current.includes(platKey)
+                                  ? current.filter((x) => x !== platKey)
+                                  : [...current, platKey];
+                                return { ...p, platforms: next };
+                              });
+                            }}
+                            style={{
+                              padding: '6px 12px',
+                              borderRadius: 'var(--radius-md)',
+                              fontSize: '12px',
+                              fontWeight: 600,
+                              cursor: 'pointer',
+                              transition: 'all 0.15s ease',
+                              background: isSelected
+                                ? 'var(--accent-blue-bg)'
+                                : 'var(--bg-tertiary)',
+                              color: isSelected
+                                ? 'var(--accent-blue)'
+                                : 'var(--text-secondary)',
+                              border: `1px solid ${
+                                isSelected ? 'var(--accent-blue)' : 'var(--border-primary)'
+                              }`,
+                            }}
+                          >
+                            {platLabel}
+                          </button>
+                        );
+                      }
+                    )}
                   </div>
                 </div>
               </div>
@@ -613,23 +1220,41 @@ export default function SettingsPage() {
 
           {/* Privacy Tab */}
           {activeTab === 'privacy' && (
-            <div className={styles.section} style={{ animation: 'fadeInUp 0.3s ease' }}>
+            <div className={styles.section}>
               <h2 className={styles.sectionTitle}>{t.settings.privacyVisibilityTitle}</h2>
-              <p style={{ fontSize: '13px', color: 'var(--text-secondary)', marginBottom: '16px' }}>
+              <p
+                style={{
+                  fontSize: '13px',
+                  color: 'var(--text-secondary)',
+                  marginBottom: '16px',
+                }}
+              >
                 {t.settings.privacyDesc}
               </p>
 
               <div className={styles.card}>
                 <div className={styles.toggleRow}>
                   <div>
-                    <span className={styles.toggleLabel}>{t.settings.privacyLabels.showProfit}</span>
+                    <span className={styles.toggleLabel}>
+                      {t.settings.privacyLabels.showProfit}
+                    </span>
                     <span className={styles.toggleDesc}>{t.settings.showProfitDesc}</span>
                   </div>
                   <label className={styles.switch}>
                     <input
                       type="checkbox"
                       checked={localProfile.privacy.showProfit ?? false}
-                      onChange={e => setLocalProfile(p => (p ? { ...p, privacy: { ...p.privacy, showProfit: e.target.checked } } : p))}
+                      onChange={(e) => {
+                        clearSavedBanner();
+                        setLocalProfile((p) =>
+                          p
+                            ? {
+                                ...p,
+                                privacy: { ...p.privacy, showProfit: e.target.checked },
+                              }
+                            : p
+                        );
+                      }}
                     />
                     <span className={styles.slider}></span>
                   </label>
@@ -646,7 +1271,17 @@ export default function SettingsPage() {
                     <input
                       type="checkbox"
                       checked={localProfile.privacy.showROI ?? false}
-                      onChange={e => setLocalProfile(p => (p ? { ...p, privacy: { ...p.privacy, showROI: e.target.checked } } : p))}
+                      onChange={(e) => {
+                        clearSavedBanner();
+                        setLocalProfile((p) =>
+                          p
+                            ? {
+                                ...p,
+                                privacy: { ...p.privacy, showROI: e.target.checked },
+                              }
+                            : p
+                        );
+                      }}
                     />
                     <span className={styles.slider}></span>
                   </label>
@@ -663,7 +1298,17 @@ export default function SettingsPage() {
                     <input
                       type="checkbox"
                       checked={localProfile.privacy.showITM ?? false}
-                      onChange={e => setLocalProfile(p => (p ? { ...p, privacy: { ...p.privacy, showITM: e.target.checked } } : p))}
+                      onChange={(e) => {
+                        clearSavedBanner();
+                        setLocalProfile((p) =>
+                          p
+                            ? {
+                                ...p,
+                                privacy: { ...p.privacy, showITM: e.target.checked },
+                              }
+                            : p
+                        );
+                      }}
                     />
                     <span className={styles.slider}></span>
                   </label>
@@ -673,14 +1318,26 @@ export default function SettingsPage() {
 
                 <div className={styles.toggleRow}>
                   <div>
-                    <span className={styles.toggleLabel}>{t.settings.privacyLabels.showVolume}</span>
+                    <span className={styles.toggleLabel}>
+                      {t.settings.privacyLabels.showVolume}
+                    </span>
                     <span className={styles.toggleDesc}>{t.settings.showVolumeDesc}</span>
                   </div>
                   <label className={styles.switch}>
                     <input
                       type="checkbox"
                       checked={localProfile.privacy.showVolume ?? false}
-                      onChange={e => setLocalProfile(p => (p ? { ...p, privacy: { ...p.privacy, showVolume: e.target.checked } } : p))}
+                      onChange={(e) => {
+                        clearSavedBanner();
+                        setLocalProfile((p) =>
+                          p
+                            ? {
+                                ...p,
+                                privacy: { ...p.privacy, showVolume: e.target.checked },
+                              }
+                            : p
+                        );
+                      }}
                     />
                     <span className={styles.slider}></span>
                   </label>
@@ -690,14 +1347,26 @@ export default function SettingsPage() {
 
                 <div className={styles.toggleRow}>
                   <div>
-                    <span className={styles.toggleLabel}>{t.settings.privacyLabels.showAvgBuyIn}</span>
+                    <span className={styles.toggleLabel}>
+                      {t.settings.privacyLabels.showAvgBuyIn}
+                    </span>
                     <span className={styles.toggleDesc}>{t.settings.showAbiDesc}</span>
                   </div>
                   <label className={styles.switch}>
                     <input
                       type="checkbox"
                       checked={localProfile.privacy.showAvgBuyIn ?? false}
-                      onChange={e => setLocalProfile(p => (p ? { ...p, privacy: { ...p.privacy, showAvgBuyIn: e.target.checked } } : p))}
+                      onChange={(e) => {
+                        clearSavedBanner();
+                        setLocalProfile((p) =>
+                          p
+                            ? {
+                                ...p,
+                                privacy: { ...p.privacy, showAvgBuyIn: e.target.checked },
+                              }
+                            : p
+                        );
+                      }}
                     />
                     <span className={styles.slider}></span>
                   </label>
@@ -707,14 +1376,26 @@ export default function SettingsPage() {
 
                 <div className={styles.toggleRow}>
                   <div>
-                    <span className={styles.toggleLabel}>{t.settings.privacyLabels.showHourlyRate}</span>
+                    <span className={styles.toggleLabel}>
+                      {t.settings.privacyLabels.showHourlyRate}
+                    </span>
                     <span className={styles.toggleDesc}>{t.settings.showHourlyDesc}</span>
                   </div>
                   <label className={styles.switch}>
                     <input
                       type="checkbox"
                       checked={localProfile.privacy.showHourlyRate ?? false}
-                      onChange={e => setLocalProfile(p => (p ? { ...p, privacy: { ...p.privacy, showHourlyRate: e.target.checked } } : p))}
+                      onChange={(e) => {
+                        clearSavedBanner();
+                        setLocalProfile((p) =>
+                          p
+                            ? {
+                                ...p,
+                                privacy: { ...p.privacy, showHourlyRate: e.target.checked },
+                              }
+                            : p
+                        );
+                      }}
                     />
                     <span className={styles.slider}></span>
                   </label>
@@ -724,14 +1405,26 @@ export default function SettingsPage() {
 
                 <div className={styles.toggleRow}>
                   <div>
-                    <span className={styles.toggleLabel}>{t.settings.privacyLabels.showCurrentStreak}</span>
+                    <span className={styles.toggleLabel}>
+                      {t.settings.privacyLabels.showCurrentStreak}
+                    </span>
                     <span className={styles.toggleDesc}>{t.settings.showStreakDesc}</span>
                   </div>
                   <label className={styles.switch}>
                     <input
                       type="checkbox"
                       checked={localProfile.privacy.showCurrentStreak ?? false}
-                      onChange={e => setLocalProfile(p => (p ? { ...p, privacy: { ...p.privacy, showCurrentStreak: e.target.checked } } : p))}
+                      onChange={(e) => {
+                        clearSavedBanner();
+                        setLocalProfile((p) =>
+                          p
+                            ? {
+                                ...p,
+                                privacy: { ...p.privacy, showCurrentStreak: e.target.checked },
+                              }
+                            : p
+                        );
+                      }}
                     />
                     <span className={styles.slider}></span>
                   </label>
@@ -741,14 +1434,26 @@ export default function SettingsPage() {
 
                 <div className={styles.toggleRow}>
                   <div>
-                    <span className={styles.toggleLabel}>{t.settings.privacyLabels.showBiggestWin}</span>
+                    <span className={styles.toggleLabel}>
+                      {t.settings.privacyLabels.showBiggestWin}
+                    </span>
                     <span className={styles.toggleDesc}>{t.settings.showBiggestWinDesc}</span>
                   </div>
                   <label className={styles.switch}>
                     <input
                       type="checkbox"
                       checked={localProfile.privacy.showBiggestWin ?? false}
-                      onChange={e => setLocalProfile(p => (p ? { ...p, privacy: { ...p.privacy, showBiggestWin: e.target.checked } } : p))}
+                      onChange={(e) => {
+                        clearSavedBanner();
+                        setLocalProfile((p) =>
+                          p
+                            ? {
+                                ...p,
+                                privacy: { ...p.privacy, showBiggestWin: e.target.checked },
+                              }
+                            : p
+                        );
+                      }}
                     />
                     <span className={styles.slider}></span>
                   </label>
@@ -765,7 +1470,17 @@ export default function SettingsPage() {
                     <input
                       type="checkbox"
                       checked={localProfile.privacy?.autoShareGoals ?? false}
-                      onChange={e => setLocalProfile(p => (p ? { ...p, privacy: { ...p.privacy, autoShareGoals: e.target.checked } } : p))}
+                      onChange={(e) => {
+                        clearSavedBanner();
+                        setLocalProfile((p) =>
+                          p
+                            ? {
+                                ...p,
+                                privacy: { ...p.privacy, autoShareGoals: e.target.checked },
+                              }
+                            : p
+                        );
+                      }}
                     />
                     <span className={styles.slider}></span>
                   </label>
@@ -785,10 +1500,18 @@ export default function SettingsPage() {
                   <Link
                     href="/privacy"
                     style={{
-                      display: 'inline-flex', alignItems: 'center', gap: '6px',
-                      padding: '8px 14px', borderRadius: 'var(--radius-md)', fontSize: '12px', fontWeight: 600,
-                      background: 'var(--bg-glass)', border: '1px solid var(--border-primary)', color: 'var(--text-primary)',
-                      textDecoration: 'none', flexShrink: 0,
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '6px',
+                      padding: '8px 14px',
+                      borderRadius: 'var(--radius-md)',
+                      fontSize: '12px',
+                      fontWeight: 600,
+                      background: 'var(--bg-glass)',
+                      border: '1px solid var(--border-primary)',
+                      color: 'var(--text-primary)',
+                      textDecoration: 'none',
+                      flexShrink: 0,
                     }}
                   >
                     {t.settings.openLink}
@@ -806,10 +1529,18 @@ export default function SettingsPage() {
                   <Link
                     href="/terms"
                     style={{
-                      display: 'inline-flex', alignItems: 'center', gap: '6px',
-                      padding: '8px 14px', borderRadius: 'var(--radius-md)', fontSize: '12px', fontWeight: 600,
-                      background: 'var(--bg-glass)', border: '1px solid var(--border-primary)', color: 'var(--text-primary)',
-                      textDecoration: 'none', flexShrink: 0,
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '6px',
+                      padding: '8px 14px',
+                      borderRadius: 'var(--radius-md)',
+                      fontSize: '12px',
+                      fontWeight: 600,
+                      background: 'var(--bg-glass)',
+                      border: '1px solid var(--border-primary)',
+                      color: 'var(--text-primary)',
+                      textDecoration: 'none',
+                      flexShrink: 0,
                     }}
                   >
                     {t.settings.openLink}
@@ -826,12 +1557,22 @@ export default function SettingsPage() {
                   </div>
                   <button
                     type="button"
-                    onClick={() => window.dispatchEvent(new Event('grindhub-open-cookie-banner'))}
+                    onClick={() =>
+                      window.dispatchEvent(new Event('grindhub-open-cookie-banner'))
+                    }
                     style={{
-                      display: 'inline-flex', alignItems: 'center', gap: '6px',
-                      padding: '8px 14px', borderRadius: 'var(--radius-md)', fontSize: '12px', fontWeight: 600,
-                      background: 'var(--bg-glass)', border: '1px solid var(--border-primary)', color: 'var(--text-primary)',
-                      cursor: 'pointer', flexShrink: 0,
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '6px',
+                      padding: '8px 14px',
+                      borderRadius: 'var(--radius-md)',
+                      fontSize: '12px',
+                      fontWeight: 600,
+                      background: 'var(--bg-glass)',
+                      border: '1px solid var(--border-primary)',
+                      color: 'var(--text-primary)',
+                      cursor: 'pointer',
+                      flexShrink: 0,
                     }}
                   >
                     <Cookie size={14} />
@@ -841,7 +1582,10 @@ export default function SettingsPage() {
               </div>
 
               {/* Danger Zone */}
-              <h2 className={styles.sectionTitle} style={{ marginTop: '2rem', color: 'var(--accent-red)' }}>
+              <h2
+                className={styles.sectionTitle}
+                style={{ marginTop: '2rem', color: 'var(--accent-red)' }}
+              >
                 {t.settings.dangerZone}
               </h2>
               <div className={styles.card} style={{ borderColor: 'rgba(239, 68, 68, 0.3)' }}>
@@ -850,9 +1594,7 @@ export default function SettingsPage() {
                     <span className={styles.toggleLabel} style={{ color: 'var(--accent-red)' }}>
                       {t.settings.deleteAccountTitle}
                     </span>
-                    <span className={styles.toggleDesc}>
-                      {t.settings.deleteAccountDesc}
-                    </span>
+                    <span className={styles.toggleDesc}>{t.settings.deleteAccountDesc}</span>
                   </div>
                   <button
                     type="button"
@@ -872,116 +1614,8 @@ export default function SettingsPage() {
         </div>
       </div>
 
-      {/* Sticky Save Bar */}
-      {isDirty && !isSaved && (
-        <div className={styles.stickySaveBar}>
-          <div className={styles.stickySaveBarText}>
-            <AlertTriangle size={18} color="var(--accent-gold)" />
-            <span>{t.settings.unsavedChanges}</span>
-          </div>
-          <button className={styles.saveBtn} onClick={handleSave} disabled={isSaving || !!usernameError}>
-            {isSaving ? t.settings.savingBtn : t.settings.saveChangesBtn}
-          </button>
-        </div>
-      )}
-
-      {isSaved && (
-        <div className={styles.stickySaveBar} style={{ background: 'rgba(16, 185, 129, 0.95)', borderColor: 'var(--accent-green)' }}>
-          <div className={styles.stickySaveBarText} style={{ color: '#fff' }}>
-            <CheckCircle2 size={18} />
-            <span>{t.settings.savedToast}</span>
-          </div>
-        </div>
-      )}
-
-      {/* Accessible Account Deletion Modal */}
-      {showDeleteModal && (
-        <div
-          className={styles.deleteModalOverlay}
-          style={{
-            position: 'fixed', inset: 0, zIndex: 1000,
-            background: 'rgba(0,0,0,0.75)', backdropFilter: 'blur(8px)',
-            display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '16px'
-          }}
-          onClick={() => setShowDeleteModal(false)}
-        >
-          <div
-            style={{
-              background: 'var(--bg-secondary)', border: '1px solid rgba(239, 68, 68, 0.4)',
-              borderRadius: 'var(--radius-lg)', maxWidth: '460px', width: '100%', padding: '24px',
-              boxShadow: '0 20px 40px rgba(0,0,0,0.6)'
-            }}
-            onClick={e => e.stopPropagation()}
-            role="dialog"
-            aria-modal="true"
-          >
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '16px' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '10px', color: 'var(--accent-red)' }}>
-                <AlertTriangle size={22} />
-                <h3 style={{ fontSize: '18px', fontWeight: 700, margin: 0 }}>{t.settings.deleteModalTitle}</h3>
-              </div>
-              <button
-                type="button"
-                onClick={() => setShowDeleteModal(false)}
-                style={{ background: 'none', border: 'none', color: 'var(--text-muted)', cursor: 'pointer' }}
-              >
-                <X size={20} />
-              </button>
-            </div>
-
-            <p style={{ fontSize: '13px', color: 'var(--text-secondary)', lineHeight: 1.5, marginBottom: '16px' }}>
-              {t.settings.deleteModalWarning}
-            </p>
-
-            <div style={{ marginBottom: '20px' }}>
-              <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: 'var(--text-primary)', marginBottom: '8px' }}>
-                {t.settings.typeToConfirm} <strong style={{ color: 'var(--accent-red)', letterSpacing: '1px' }}>{expectedConfirmation}</strong>
-              </label>
-              <input
-                type="text"
-                value={deleteConfirmInput}
-                onChange={e => setDeleteConfirmInput(e.target.value)}
-                placeholder={expectedConfirmation}
-                style={{
-                  width: '100%', padding: '10px 14px', borderRadius: 'var(--radius-md)',
-                  background: 'var(--bg-tertiary)', border: '1px solid var(--border-primary)',
-                  color: 'var(--text-primary)', fontSize: '14px', fontFamily: 'var(--font-mono)'
-                }}
-                autoFocus
-              />
-            </div>
-
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
-              <button
-                type="button"
-                onClick={() => setShowDeleteModal(false)}
-                style={{
-                  padding: '8px 16px', borderRadius: 'var(--radius-md)', fontSize: '13px',
-                  background: 'var(--bg-glass)', border: '1px solid var(--border-primary)',
-                  color: 'var(--text-secondary)', cursor: 'pointer'
-                }}
-              >
-                {t.common.cancel}
-              </button>
-              <button
-                type="button"
-                onClick={executeDeleteAccount}
-                disabled={!isDeleteConfirmed || isDeleting}
-                style={{
-                  display: 'inline-flex', alignItems: 'center', gap: '6px',
-                  padding: '8px 18px', borderRadius: 'var(--radius-md)', fontSize: '13px', fontWeight: 600,
-                  background: isDeleteConfirmed ? 'var(--accent-red)' : 'rgba(239, 68, 68, 0.2)',
-                  color: isDeleteConfirmed ? '#fff' : 'rgba(255, 255, 255, 0.4)',
-                  border: 'none', cursor: isDeleteConfirmed && !isDeleting ? 'pointer' : 'not-allowed'
-                }}
-              >
-                <Trash2 size={14} />
-                {isDeleting ? t.settings.deletingBtn : t.settings.deleteAccountBtn}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {stickySaveBarNode}
+      {deleteModalNode}
     </div>
   );
 }

@@ -1,37 +1,24 @@
 // ============================================================
 // GrindHub — Session Store (Zustand)
+// All session + bankroll sync mutations execute atomically via RPC.
 // ============================================================
 
 import { create } from 'zustand';
-import type {
-  Session,
-  DateRange,
-  PlayerStats,
-  Platform,
-} from '@/types';
+import type { Session, PlayerStats, SocialSessionSnapshot } from '@/types';
 import {
   getSessionProfit,
   calculateROI,
   calculateITM,
   calculateHourlyRate,
-  calculateCurrentStreak,
-  calculateBestStreak,
-  calculateMaxDrawdown,
   calculateWinRate,
   sortSessionsDesc,
-  isoToDateInput,
 } from '@/lib/utils';
-import { sessionService } from '@/lib/services/session-service';
+import { sessionService, type SessionLedgerSyncEntry } from '@/lib/services/session-service';
 import { useProfileStore } from './profile-store';
 import { useGoalsStore } from './goals-store';
 import { useSettingsStore } from './settings-store';
 import { useSocialStore } from './social-store';
 import { useBankrollStore } from './bankroll-store';
-
-export interface SessionFilter {
-  dateRange?: DateRange;
-  platform?: string;
-}
 
 export interface SessionBankrollSyncItem {
   accountId: string;
@@ -44,139 +31,234 @@ interface SessionState {
 
 interface SessionActions {
   addSession: (
-    session: Omit<Session, 'id' | 'createdAt' | 'updatedAt'> | Omit<Session, 'createdAt' | 'updatedAt'>,
-    bankrollSync?: SessionBankrollSyncItem[]
-  ) => Promise<void>;
+    session: Omit<Session, 'id' | 'createdAt' | 'updatedAt'>,
+    bankrollSync?: SessionBankrollSyncItem[],
+  ) => Promise<Session>;
   updateSession: (
     id: string,
     updates: Partial<Session>,
-    bankrollSync?: SessionBankrollSyncItem[]
-  ) => Promise<void>;
+    bankrollSync?: SessionBankrollSyncItem[],
+  ) => Promise<Session>;
   deleteSession: (id: string) => Promise<void>;
   setSessions: (sessions: Session[]) => void;
-  getSessionsByFilter: (filter: SessionFilter) => Session[];
   getStats: (sessions?: Session[]) => PlayerStats;
 }
 
 type SessionStore = SessionState & SessionActions;
 
+function isSortedDesc(sessions: Session[]): boolean {
+  for (let i = 1; i < sessions.length; i++) {
+    const prevDate = new Date(sessions[i - 1].date).getTime();
+    const currDate = new Date(sessions[i].date).getTime();
+    if (prevDate < currDate) return false;
+    if (prevDate === currDate) {
+      const prevCreated = new Date(sessions[i - 1].createdAt || 0).getTime();
+      const currCreated = new Date(sessions[i].createdAt || 0).getTime();
+      if (prevCreated < currCreated) return false;
+    }
+  }
+  return true;
+}
+
+function buildSyncEntries(
+  bankrollSync: SessionBankrollSyncItem[] | undefined,
+  eventCount: number,
+  locale: 'en' | 'it',
+): SessionLedgerSyncEntry[] | null {
+  if (bankrollSync === undefined) return null;
+  const noteLabel =
+    locale === 'it'
+      ? `Sessione MTT (${eventCount} tornei)`
+      : `MTT Session (${eventCount} events)`;
+  return bankrollSync
+    .filter((item) => item.accountId && Math.abs(item.amount) > 0.001)
+    .map((item) => ({
+      accountId: item.accountId,
+      amount: Math.round(item.amount * 100) / 100,
+      notes: noteLabel,
+    }));
+}
+
 export const useSessionStore = create<SessionStore>()((set, get) => ({
   sessions: [],
 
+  /**
+   * Atomically creates a session and optionally records linked bankroll ledger entries
+   * in a single PostgreSQL transaction (`save_session_with_ledger`).
+   */
   addSession: async (session, bankrollSync) => {
     const profile = useProfileStore.getState().profile;
     const userId = profile?.id;
     if (!userId) throw new Error('User not authenticated');
 
+    const settings = useSettingsStore.getState().settings;
+    const syncEntries = buildSyncEntries(bankrollSync, session.eventCount, settings.locale);
+
     try {
-      const newSession = await sessionService.createSession(userId, session);
+      const result = await sessionService.saveSessionWithLedger({
+        sessionId: null,
+        date: session.date,
+        platforms: session.platforms,
+        duration: session.duration,
+        eventCount: session.eventCount,
+        cashesCount: session.cashesCount,
+        totalBuyIns: session.totalBuyIns,
+        totalCashes: session.totalCashes,
+        notes: session.notes,
+        syncEntries,
+      });
+
+      if (useProfileStore.getState().profile?.id !== userId) {
+        return result.session;
+      }
+
+      const newSession = result.session;
       const updatedSessions = sortSessionsDesc([newSession, ...get().sessions]);
       set({ sessions: updatedSessions });
 
-      // Sync session result to Bankroll accounts in one batch if requested
-      if (bankrollSync && bankrollSync.length > 0) {
-        const items = bankrollSync
-          .filter((item) => item.accountId && Math.abs(item.amount) > 0.001)
-          .map((item) => ({
-            accountId: item.accountId,
-            amount: Math.round(item.amount * 100) / 100,
-            date: newSession.date,
-            notes: `MTT Session (${newSession.eventCount} events)`,
-          }));
-        if (items.length > 0) {
-          await useBankrollStore
-            .getState()
-            .syncSessionTransactions(newSession.id, items, false, { skipGoalsEval: true });
-        }
+      if (syncEntries !== null) {
+        useBankrollStore.getState().applySessionLedgerUpdate({
+          sessionId: newSession.id,
+          insertedTransactions: result.transactions,
+          deletedTransactionIds: result.deletedTransactionIds,
+          updatedAccounts: result.updatedAccounts,
+          replaceExisting: false,
+        });
       }
 
-      const playableBankroll = useBankrollStore.getState().getTotalBankroll(true);
       await useGoalsStore.getState().evaluateActiveGoals(updatedSessions).catch(console.error);
-      useGoalsStore.getState().checkAchievements(get().getStats(updatedSessions), playableBankroll);
+      void useGoalsStore.getState().checkAchievements(get().getStats(updatedSessions));
 
-      // Auto-share profitable session ONLY when not in Demo Mode
-      const { autoShareSessions } = useSettingsStore.getState().settings;
+      // Auto-share profitable session ONLY when Demo Mode has been cleared
       const profit = getSessionProfit(newSession);
-      if (autoShareSessions && profit > 0 && profile?.demoStatus !== 'active') {
-        const showProfit = profile?.privacy?.showProfit ?? true;
-        const safeSessionSnapshot = showProfit
-          ? newSession
-          : {
-              id: newSession.id,
-              date: newSession.date,
-              platforms: newSession.platforms,
-              duration: newSession.duration,
-              eventCount: newSession.eventCount,
-              cashesCount: newSession.cashesCount,
-            };
+      if (settings.autoShareSessions && profit > 0 && profile.demoStatus === 'cleared') {
+        const showProfit = profile.privacy?.showProfit ?? false;
+
+        // Explicitly whitelist safe public fields (NEVER leak private `session.notes`)
+        const safeSessionSnapshot: SocialSessionSnapshot = {
+          id: newSession.id,
+          date: newSession.date,
+          platforms: newSession.platforms,
+          duration: newSession.duration,
+          eventCount: newSession.eventCount,
+          cashesCount: newSession.cashesCount,
+          currency: settings.currency,
+          ...(showProfit
+            ? {
+                totalBuyIns: newSession.totalBuyIns,
+                totalCashes: newSession.totalCashes,
+              }
+            : {}),
+        };
+
+        const isItalian = settings.locale === 'it';
+        const content = isItalian
+          ? `Sessione MTT chiusa in profitto (${newSession.eventCount} tornei, ${newSession.cashesCount} ITM)!`
+          : `Finished a profitable MTT session (${newSession.eventCount} events, ${newSession.cashesCount} ITM)!`;
 
         await useSocialStore
           .getState()
           .addPost({
             authorId: userId,
             type: 'session_result',
-            content: `Finished a profitable MTT session (${newSession.eventCount} events, ${newSession.cashesCount} ITM)!`,
+            content,
             sessionData: safeSessionSnapshot,
             isPublic: true,
           })
           .catch(console.error);
       }
+
+      return newSession;
     } catch (error) {
       console.error('Failed to add session:', error);
       throw error;
     }
   },
 
+  /**
+   * Atomically updates a session and replaces its linked bankroll ledger entries
+   * (when `bankrollSync` is provided) in a single PostgreSQL transaction.
+   */
   updateSession: async (id, updates, bankrollSync) => {
-    try {
-      await sessionService.updateSession(id, updates);
+    const userId = useProfileStore.getState().profile?.id;
+    if (!userId) throw new Error('User not authenticated');
 
+    const existing = get().sessions.find((s) => s.id === id);
+    if (!existing) throw new Error('Session not found');
+
+    const merged: Session = { ...existing, ...updates };
+    const settings = useSettingsStore.getState().settings;
+    const syncEntries = buildSyncEntries(bankrollSync, merged.eventCount, settings.locale);
+
+    try {
+      const result = await sessionService.saveSessionWithLedger({
+        sessionId: id,
+        date: merged.date,
+        platforms: merged.platforms,
+        duration: merged.duration,
+        eventCount: merged.eventCount,
+        cashesCount: merged.cashesCount,
+        totalBuyIns: merged.totalBuyIns,
+        totalCashes: merged.totalCashes,
+        notes: merged.notes,
+        syncEntries,
+      });
+
+      if (useProfileStore.getState().profile?.id !== userId) {
+        return result.session;
+      }
+
+      const savedSession = result.session;
       const updatedSessions = sortSessionsDesc(
-        get().sessions.map((s) =>
-          s.id === id ? ({ ...s, ...updates, updatedAt: new Date().toISOString() } as Session) : s
-        )
+        get().sessions.map((s) => (s.id === id ? savedSession : s)),
       );
       set({ sessions: updatedSessions });
 
-      // If bankrollSync is passed, replace any previous linked transactions in one batch
       if (bankrollSync !== undefined) {
-        const targetSession = updatedSessions.find((s) => s.id === id);
-        const items = bankrollSync
-          .filter((item) => item.accountId && Math.abs(item.amount) > 0.001)
-          .map((item) => ({
-            accountId: item.accountId,
-            amount: Math.round(item.amount * 100) / 100,
-            date: targetSession?.date || new Date().toISOString(),
-            notes: `MTT Session (${targetSession?.eventCount || 0} events)`,
-          }));
-        await useBankrollStore
-          .getState()
-          .syncSessionTransactions(id, items, true, { skipGoalsEval: true });
+        useBankrollStore.getState().applySessionLedgerUpdate({
+          sessionId: id,
+          insertedTransactions: result.transactions,
+          deletedTransactionIds: result.deletedTransactionIds,
+          updatedAccounts: result.updatedAccounts,
+          replaceExisting: true,
+        });
       }
 
-      const playableBankroll = useBankrollStore.getState().getTotalBankroll(true);
       await useGoalsStore.getState().evaluateActiveGoals(updatedSessions).catch(console.error);
-      useGoalsStore.getState().checkAchievements(get().getStats(updatedSessions), playableBankroll);
+      void useGoalsStore.getState().checkAchievements(get().getStats(updatedSessions));
+
+      return savedSession;
     } catch (error) {
       console.error('Failed to update session:', error);
       throw error;
     }
   },
 
+  /**
+   * Atomically deletes a session, removes its linked bankroll transactions,
+   * and reconciles account balances in one PostgreSQL RPC.
+   */
   deleteSession: async (id) => {
+    const userId = useProfileStore.getState().profile?.id;
+    if (!userId) throw new Error('User not authenticated');
+
     try {
-      await sessionService.deleteSession(id);
+      const result = await sessionService.deleteSessionWithLedger(id);
+      if (useProfileStore.getState().profile?.id !== userId) return;
+
       const updatedSessions = get().sessions.filter((s) => s.id !== id);
       set({ sessions: updatedSessions });
 
-      // Automatically reverse all bankroll transactions linked to this session in one batch
-      await useBankrollStore
-        .getState()
-        .deleteTransactionsBySession(id, { skipGoalsEval: true });
+      useBankrollStore.getState().applySessionLedgerUpdate({
+        sessionId: id,
+        insertedTransactions: [],
+        deletedTransactionIds: result.deletedTransactionIds,
+        updatedAccounts: result.updatedAccounts,
+        replaceExisting: true,
+      });
 
-      const playableBankroll = useBankrollStore.getState().getTotalBankroll(true);
       await useGoalsStore.getState().evaluateActiveGoals(updatedSessions).catch(console.error);
-      useGoalsStore.getState().checkAchievements(get().getStats(updatedSessions), playableBankroll);
+      void useGoalsStore.getState().checkAchievements(get().getStats(updatedSessions));
     } catch (error) {
       console.error('Failed to delete session:', error);
       throw error;
@@ -185,29 +267,13 @@ export const useSessionStore = create<SessionStore>()((set, get) => ({
 
   setSessions: (sessions) => set({ sessions: sortSessionsDesc(sessions) }),
 
-  getSessionsByFilter: (filter) => {
-    let filtered = get().sessions;
-
-    if (filter.dateRange) {
-      const startDay = filter.dateRange.start.split('T')[0];
-      const endDay = filter.dateRange.end.split('T')[0];
-      filtered = filtered.filter((s) => {
-        const d = isoToDateInput(s.date);
-        return (!startDay || d >= startDay) && (!endDay || d <= endDay);
-      });
-    }
-
-    if (filter.platform) {
-      filtered = filtered.filter((s) => s.platforms.includes(filter.platform as Platform));
-    }
-
-    return sortSessionsDesc(filtered);
-  },
-
+  /**
+   * Single-pass O(N) poker telemetry calculation (zero redundant sorts when input is already DESC).
+   */
   getStats: (sessionsOverride?) => {
-    const sessions = sessionsOverride ?? get().sessions;
+    const rawSessions = sessionsOverride ?? get().sessions;
 
-    if (sessions.length === 0) {
+    if (rawSessions.length === 0) {
       return {
         totalProfit: 0,
         totalSessions: 0,
@@ -226,43 +292,91 @@ export const useSessionStore = create<SessionStore>()((set, get) => ({
       };
     }
 
-    let totalProfit = 0;
-    let totalBuyIns = 0;
+    const descSessions =
+      sessionsOverride === undefined || isSortedDesc(rawSessions)
+        ? rawSessions
+        : sortSessionsDesc(rawSessions);
+
+    let totalProfitCents = 0;
+    let totalBuyInsCents = 0;
     let totalMinutes = 0;
     let totalTournaments = 0;
     let cashCount = 0;
     let winCount = 0;
-    let biggestWin = 0;
-    let worstLoss = 0;
+    let biggestWinCents = 0;
+    let worstLossCents = 0;
 
-    for (let i = 0; i < sessions.length; i++) {
-      const s = sessions[i];
+    // Chronological walk (oldest -> newest) for maxDrawdown & bestStreak
+    let cumCents = 0;
+    let peakCents = 0;
+    let maxDdCents = 0;
+    let runningWinStreak = 0;
+    let bestStreak = 0;
+
+    for (let i = descSessions.length - 1; i >= 0; i--) {
+      const s = descSessions[i];
       const p = getSessionProfit(s);
-      totalProfit += p;
-      totalBuyIns += s.totalBuyIns;
-      totalMinutes += s.duration;
-      totalTournaments += s.eventCount;
-      cashCount += s.cashesCount;
-      if (p > 0) winCount++;
-      if (p > biggestWin) biggestWin = p;
-      if (p < worstLoss) worstLoss = p;
+      const pCents = Math.round(p * 100);
+      const buyInCents = Math.round((Number.isFinite(s.totalBuyIns) ? s.totalBuyIns : 0) * 100);
+
+      totalProfitCents += pCents;
+      totalBuyInsCents += buyInCents;
+      totalMinutes += Number.isFinite(s.duration) ? s.duration : 0;
+      totalTournaments += Number.isFinite(s.eventCount) ? s.eventCount : 0;
+      cashCount += Number.isFinite(s.cashesCount) ? s.cashesCount : 0;
+
+      if (pCents > 0) {
+        winCount++;
+        runningWinStreak++;
+        if (runningWinStreak > bestStreak) bestStreak = runningWinStreak;
+      } else {
+        runningWinStreak = 0;
+      }
+
+      if (pCents > biggestWinCents) biggestWinCents = pCents;
+      if (pCents < worstLossCents) worstLossCents = pCents;
+
+      cumCents += pCents;
+      if (cumCents > peakCents) peakCents = cumCents;
+      const ddCents = peakCents - cumCents;
+      if (ddCents > maxDdCents) maxDdCents = ddCents;
     }
+
+    // Current streak from newest session forward (early exit in O(k))
+    let currentStreak = 0;
+    const newestProfit = getSessionProfit(descSessions[0]);
+    if (newestProfit !== 0) {
+      const dir = newestProfit > 0 ? 1 : -1;
+      for (let i = 0; i < descSessions.length; i++) {
+        const p = getSessionProfit(descSessions[i]);
+        if (dir === 1 && p > 0) {
+          currentStreak++;
+        } else if (dir === -1 && p < 0) {
+          currentStreak--;
+        } else {
+          break;
+        }
+      }
+    }
+
+    const totalProfit = totalProfitCents / 100;
+    const totalBuyIns = totalBuyInsCents / 100;
 
     return {
       totalProfit,
-      totalSessions: sessions.length,
+      totalSessions: descSessions.length,
       totalTournaments,
       roi: calculateROI(totalProfit, totalBuyIns),
       itm: calculateITM(cashCount, totalTournaments),
       avgBuyIn: totalTournaments > 0 ? totalBuyIns / totalTournaments : 0,
       hourlyRate: calculateHourlyRate(totalProfit, totalMinutes),
-      biggestWin,
-      worstLoss,
-      maxDrawdown: calculateMaxDrawdown(sessions),
-      currentStreak: calculateCurrentStreak(sessions),
-      bestStreak: calculateBestStreak(sessions),
+      biggestWin: biggestWinCents / 100,
+      worstLoss: worstLossCents / 100,
+      maxDrawdown: maxDdCents / 100,
+      currentStreak,
+      bestStreak,
       totalHoursPlayed: totalMinutes / 60,
-      winRate: calculateWinRate(winCount, sessions.length),
+      winRate: calculateWinRate(winCount, descSessions.length),
     };
   },
 }));

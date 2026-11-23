@@ -6,12 +6,19 @@
   background: var(--bg-tertiary);
   border-top: 1px solid var(--border-primary);
   padding: var(--space-4) var(--space-6);
+  padding-bottom: calc(var(--space-4) + env(safe-area-inset-bottom, 0px));
   display: flex;
   flex-direction: column;
   gap: var(--space-4);
-  z-index: 9999;
+  z-index: 35;
   box-shadow: 0 -10px 40px rgba(0, 0, 0, 0.5);
   backdrop-filter: blur(16px);
+}
+
+@media (max-width: 1024px) {
+  .banner {
+    bottom: var(--mobile-nav-height);
+  }
 }
 
 @media (min-width: 768px) {
@@ -55,23 +62,6 @@
   gap: var(--space-3);
   justify-content: flex-end;
   align-items: center;
-}
-
-.declineBtn {
-  padding: var(--space-2) var(--space-4);
-  background: transparent;
-  border: 1px solid var(--border-primary);
-  color: var(--text-primary);
-  border-radius: var(--radius-md);
-  font-size: var(--text-sm);
-  cursor: pointer;
-  font-weight: var(--font-medium);
-  transition: all var(--transition-fast);
-}
-
-.declineBtn:hover {
-  background: var(--bg-hover);
-  border-color: var(--border-hover);
 }
 
 .acceptBtn {

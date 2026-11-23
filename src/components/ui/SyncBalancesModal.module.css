@@ -6,7 +6,7 @@
 .description {
   font-size: var(--text-sm);
   color: var(--text-muted);
-  margin-bottom: var(--space-5);
+  margin-bottom: var(--space-4);
   line-height: 1.5;
 }
 
@@ -14,7 +14,7 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
-  max-height: 50vh;
+  max-height: 46vh;
   overflow-y: auto;
   padding-right: var(--space-2);
 }
@@ -22,9 +22,19 @@
 .accountList::-webkit-scrollbar {
   width: 4px;
 }
+
 .accountList::-webkit-scrollbar-thumb {
   background: var(--border-primary);
   border-radius: 4px;
+}
+
+.otherSectionTitle {
+  font-size: 11px;
+  font-weight: var(--font-bold);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-muted);
+  padding-top: var(--space-2);
 }
 
 .accountRow {
@@ -141,10 +151,83 @@
 }
 
 .empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-3);
   text-align: center;
   padding: var(--space-6);
   color: var(--text-muted);
   font-size: var(--text-sm);
+}
+
+.goToBankrollBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 8px 16px;
+  border-radius: var(--radius-md);
+  background: var(--gradient-primary);
+  color: #ffffff;
+  font-size: var(--text-xs);
+  font-weight: var(--font-semibold);
+  text-decoration: none;
+  transition: all var(--transition-fast);
+}
+
+.goToBankrollBtn:hover {
+  transform: translateY(-1px);
+  box-shadow: var(--shadow-glow-blue);
+  color: #ffffff;
+}
+
+.metaSection {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin-top: var(--space-4);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--border-secondary);
+}
+
+.negativeHint {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.blankHint {
+  font-size: 11px;
+  color: var(--accent-gold);
+}
+
+.notesInput {
+  width: 100%;
+  font-size: var(--text-xs);
+  padding: 8px 12px;
+}
+
+.totalDeltaRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 12px;
+  border-radius: var(--radius-md);
+  background: rgba(0, 210, 255, 0.05);
+  border: 1px solid var(--border-primary);
+}
+
+.totalDeltaLabel {
+  font-size: var(--text-xs);
+  font-weight: var(--font-semibold);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-secondary);
+}
+
+.totalDeltaValue {
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  font-weight: var(--font-bold);
 }
 
 .footer {
@@ -152,7 +235,7 @@
   align-items: center;
   justify-content: flex-end;
   gap: var(--space-3);
-  margin-top: var(--space-6);
+  margin-top: var(--space-4);
   padding-top: var(--space-4);
   border-top: 1px solid var(--border-secondary);
 }

@@ -41,15 +41,10 @@ export function CookieBanner() {
     window.dispatchEvent(new Event('storage'));
   };
 
-  const handleDecline = () => {
-    localStorage.setItem(COOKIE_STORAGE_KEY, 'declined');
-    window.dispatchEvent(new Event('storage'));
-  };
-
   if (!isVisible) return null;
 
   return (
-    <div className={styles.banner} role="region" aria-label="Cookie Consent">
+    <div className={styles.banner} role="region" aria-label={t.cookies.title}>
       <div className={styles.content}>
         <h3 className={styles.title}>{t.cookies.title}</h3>
         <p className={styles.text}>
@@ -61,9 +56,6 @@ export function CookieBanner() {
         </p>
       </div>
       <div className={styles.actions}>
-        <button onClick={handleDecline} className={styles.declineBtn} type="button">
-          {t.cookies.declineOptional}
-        </button>
         <button onClick={handleAccept} className={styles.acceptBtn} type="button">
           {t.cookies.acceptAll}
         </button>

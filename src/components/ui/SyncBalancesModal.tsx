@@ -1,14 +1,16 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
-import { RefreshCw, Loader2, ChevronUp, ChevronDown } from 'lucide-react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
+import Link from 'next/link';
+import { format } from 'date-fns';
+import { RefreshCw, Loader2, ChevronUp, ChevronDown, ArrowRight } from 'lucide-react';
 import { useBankrollStore } from '@/stores/bankroll-store';
 import { useGoalsStore } from '@/stores/goals-store';
 import { useSettingsStore } from '@/stores/settings-store';
 import { useI18n } from '@/i18n';
 import { useToast } from './Toast';
 import { Modal } from './Modal';
-import { formatCurrency } from '@/lib/utils';
+import { formatCurrency, getProfitClass, dateInputToIso } from '@/lib/utils';
 import localStyles from './SyncBalancesModal.module.css';
 
 interface SyncBalancesModalProps {
@@ -18,7 +20,7 @@ interface SyncBalancesModalProps {
 
 /**
  * SyncBalancesModal — Awaits atomic RPC adjustments sequentially so live room balances
- * reconcile cleanly without race conditions.
+ * reconcile cleanly without race conditions or mid-loop input resets.
  */
 export function SyncBalancesModal({ isOpen, onClose }: SyncBalancesModalProps) {
   const { t, formatMessage } = useI18n();
@@ -29,86 +31,135 @@ export function SyncBalancesModal({ isOpen, onClose }: SyncBalancesModalProps) {
   const { toast } = useToast();
 
   const [balances, setBalances] = useState<Record<string, string>>({});
+  const [notes, setNotes] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const wasOpenRef = useRef(false);
 
-  const pokerRoomAccounts = accounts.filter((a) => a.category === 'poker_room');
-  const otherAccounts = accounts.filter((a) => a.category !== 'poker_room');
-  const orderedAccounts = [...pokerRoomAccounts, ...otherAccounts];
+  const pokerRoomAccounts = useMemo(
+    () => accounts.filter((a) => a.category === 'poker_room'),
+    [accounts],
+  );
+  const otherAccounts = useMemo(
+    () => accounts.filter((a) => a.category !== 'poker_room'),
+    [accounts],
+  );
+  const orderedAccounts = useMemo(
+    () => [...pokerRoomAccounts, ...otherAccounts],
+    [pokerRoomAccounts, otherAccounts],
+  );
 
+  // Initialize inputs ONLY when modal transitions from closed -> open
   useEffect(() => {
-    if (isOpen) {
+    if (isOpen && !wasOpenRef.current) {
+      wasOpenRef.current = true;
+      const currentAccounts = useBankrollStore.getState().accounts;
       const initial: Record<string, string> = {};
-      accounts.forEach((acc) => {
+      currentAccounts.forEach((acc) => {
         initial[acc.id] = acc.balance.toString();
       });
-      // eslint-disable-next-line react-hooks/set-state-in-effect
       setBalances(initial);
+      setNotes('');
+    } else if (!isOpen && wasOpenRef.current) {
+      wasOpenRef.current = false;
     }
-  }, [isOpen, accounts]);
+  }, [isOpen]);
 
   const stepBalance = (accId: string, fallbackBalance: number, delta: number) => {
     setBalances((prev) => {
       const parsed = parseFloat(prev[accId]);
-      const base = isNaN(parsed) ? fallbackBalance : parsed;
-      const next = Math.max(0, Math.round((base + delta) * 100) / 100);
+      const base = Number.isFinite(parsed) ? parsed : fallbackBalance;
+      const next = Math.round((base + delta) * 100) / 100;
       return { ...prev, [accId]: next.toString() };
     });
   };
 
+  const pendingAdjustments = useMemo(() => {
+    const list: { accountId: string; delta: number }[] = [];
+    for (const acc of orderedAccounts) {
+      const raw = balances[acc.id];
+      if (raw === undefined || raw.trim() === '') continue;
+      const newBalance = parseFloat(raw);
+      if (!Number.isFinite(newBalance)) continue;
+      const delta = Math.round((newBalance - acc.balance) * 100) / 100;
+      if (Math.abs(delta) > 0.001) {
+        list.push({ accountId: acc.id, delta });
+      }
+    }
+    return list;
+  }, [orderedAccounts, balances]);
+
+  const totalNetDelta = useMemo(
+    () =>
+      Math.round(
+        pendingAdjustments.reduce((sum, item) => sum + item.delta, 0) * 100,
+      ) / 100,
+    [pendingAdjustments],
+  );
+
+  const hasChanges = pendingAdjustments.length > 0;
+  const hasBlankInput = useMemo(
+    () =>
+      orderedAccounts.some(
+        (acc) => balances[acc.id] !== undefined && balances[acc.id].trim() === '',
+      ),
+    [orderedAccounts, balances],
+  );
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (isSubmitting) return;
+    if (isSubmitting || !hasChanges) return;
 
     setIsSubmitting(true);
     let syncedCount = 0;
+    const totalToSync = pendingAdjustments.length;
+    const memo = notes.trim() || 'Quick sync';
 
     try {
-      const nowIso = new Date().toISOString();
-      for (const acc of orderedAccounts) {
-        const newValStr = balances[acc.id];
-        if (newValStr === undefined || newValStr === '') continue;
-
-        const newBalance = parseFloat(newValStr);
-        if (isNaN(newBalance) || newBalance < 0) continue;
-
-        const delta = Math.round((newBalance - acc.balance) * 100) / 100;
-        if (Math.abs(delta) > 0.001) {
-          await addTransaction(
-            {
-              accountId: acc.id,
-              type: 'adjustment',
-              amount: delta,
-              date: nowIso,
-              notes: 'Quick sync',
-            },
-            { skipGoalsEval: true }
-          );
-          syncedCount++;
-        }
+      const nowIso = dateInputToIso(format(new Date(), 'yyyy-MM-dd'));
+      for (const item of pendingAdjustments) {
+        await addTransaction(
+          {
+            accountId: item.accountId,
+            type: 'adjustment',
+            amount: item.delta,
+            date: nowIso,
+            notes: memo,
+          },
+          { skipGoalsEval: true },
+        );
+        syncedCount++;
       }
 
       if (syncedCount > 0) {
-        useGoalsStore.getState().evaluateActiveGoals().catch(console.error);
         toast.success(formatMessage('syncModal.syncedToast', { count: syncedCount }));
       }
       onClose();
     } catch (err) {
       console.error('Quick sync failed:', err);
-      toast.error(t.syncModal.syncErrorToast);
+      if (syncedCount > 0) {
+        toast.error(
+          formatMessage('syncModal.partialSyncError', {
+            synced: syncedCount,
+            total: totalToSync,
+            count: syncedCount,
+          }),
+        );
+      } else {
+        toast.error(t.syncModal.syncErrorToast);
+      }
     } finally {
+      if (syncedCount > 0) {
+        useGoalsStore.getState().evaluateActiveGoals().catch(console.error);
+      }
       setIsSubmitting(false);
     }
   };
 
-  const hasChanges = orderedAccounts.some((acc) => {
-    const newVal = parseFloat(balances[acc.id]);
-    return !isNaN(newVal) && newVal >= 0 && Math.abs(newVal - acc.balance) > 0.001;
-  });
-
   const renderAccountRow = (acc: (typeof accounts)[number]) => {
     const currentVal = balances[acc.id] ?? '';
-    const diff = parseFloat(currentVal) - acc.balance;
-    const diffNum = isNaN(diff) ? 0 : Math.round(diff * 100) / 100;
+    const parsedVal = currentVal.trim() === '' ? NaN : parseFloat(currentVal);
+    const diff = Number.isFinite(parsedVal) ? parsedVal - acc.balance : 0;
+    const diffNum = Math.round(diff * 100) / 100;
     const accCurrency = acc.currency || defaultCurrency;
 
     return (
@@ -127,7 +178,6 @@ export function SyncBalancesModal({ isOpen, onClose }: SyncBalancesModalProps) {
           <input
             type="number"
             step="0.01"
-            min="0"
             disabled={isSubmitting}
             className={localStyles.balanceInput}
             value={currentVal}
@@ -140,7 +190,7 @@ export function SyncBalancesModal({ isOpen, onClose }: SyncBalancesModalProps) {
             <button
               type="button"
               tabIndex={-1}
-              aria-label={`Increase ${acc.name} balance`}
+              aria-label={formatMessage('syncModal.increaseAria', { name: acc.name })}
               className={localStyles.stepBtn}
               disabled={isSubmitting}
               onClick={() => stepBalance(acc.id, acc.balance, 1)}
@@ -150,7 +200,7 @@ export function SyncBalancesModal({ isOpen, onClose }: SyncBalancesModalProps) {
             <button
               type="button"
               tabIndex={-1}
-              aria-label={`Decrease ${acc.name} balance`}
+              aria-label={formatMessage('syncModal.decreaseAria', { name: acc.name })}
               className={localStyles.stepBtn}
               disabled={isSubmitting}
               onClick={() => stepBalance(acc.id, acc.balance, -1)}
@@ -180,22 +230,18 @@ export function SyncBalancesModal({ isOpen, onClose }: SyncBalancesModalProps) {
 
         <div className={localStyles.accountList}>
           {orderedAccounts.length === 0 ? (
-            <p className={localStyles.empty}>{t.syncModal.empty}</p>
+            <div className={localStyles.empty}>
+              <p>{t.syncModal.empty}</p>
+              <Link href="/bankroll" onClick={onClose} className={localStyles.goToBankrollBtn}>
+                {t.syncModal.goToBankroll} <ArrowRight size={14} />
+              </Link>
+            </div>
           ) : (
             <>
               {pokerRoomAccounts.map(renderAccountRow)}
               {otherAccounts.length > 0 && (
                 <>
-                  <div
-                    style={{
-                      fontSize: '11px',
-                      fontWeight: 700,
-                      textTransform: 'uppercase',
-                      letterSpacing: '0.06em',
-                      color: 'var(--text-muted)',
-                      paddingTop: pokerRoomAccounts.length > 0 ? '8px' : '0',
-                    }}
-                  >
+                  <div className={localStyles.otherSectionTitle}>
                     {t.syncModal.otherAccountsSection}
                   </div>
                   {otherAccounts.map(renderAccountRow)}
@@ -204,6 +250,30 @@ export function SyncBalancesModal({ isOpen, onClose }: SyncBalancesModalProps) {
             </>
           )}
         </div>
+
+        {orderedAccounts.length > 0 && (
+          <div className={localStyles.metaSection}>
+            <span className={localStyles.negativeHint}>{t.syncModal.negativeHint}</span>
+            {hasBlankInput && (
+              <span className={localStyles.blankHint}>{t.syncModal.blankZeroHint}</span>
+            )}
+            <input
+              type="text"
+              maxLength={500}
+              value={notes}
+              disabled={isSubmitting}
+              onChange={(e) => setNotes(e.target.value)}
+              placeholder={t.syncModal.notesPlaceholder}
+              className={localStyles.notesInput}
+            />
+            <div className={localStyles.totalDeltaRow}>
+              <span className={localStyles.totalDeltaLabel}>{t.syncModal.totalDelta}</span>
+              <span className={`${localStyles.totalDeltaValue} ${getProfitClass(totalNetDelta)}`}>
+                {formatCurrency(totalNetDelta, defaultCurrency, true)}
+              </span>
+            </div>
+          </div>
+        )}
 
         <div className={localStyles.footer}>
           <button
@@ -219,7 +289,11 @@ export function SyncBalancesModal({ isOpen, onClose }: SyncBalancesModalProps) {
             className={localStyles.submitBtn}
             disabled={!hasChanges || isSubmitting}
           >
-            {isSubmitting ? <Loader2 size={16} className={localStyles.spinIcon} /> : <RefreshCw size={16} />}
+            {isSubmitting ? (
+              <Loader2 size={16} className={localStyles.spinIcon} />
+            ) : (
+              <RefreshCw size={16} />
+            )}
             {isSubmitting ? t.syncModal.syncing : t.syncModal.syncBtn}
           </button>
         </div>

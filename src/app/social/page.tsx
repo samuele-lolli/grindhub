@@ -1,7 +1,23 @@
 'use client';
 
 import React, { useState, useMemo, useCallback, useEffect } from 'react';
-import { MessageCircle, Send, Share2, Users, Trophy, X, Heart, Trash2, Target, Globe, UserCheck, Flame, Lock } from 'lucide-react';
+import { createPortal } from 'react-dom';
+import {
+  MessageCircle,
+  Send,
+  Share2,
+  Users,
+  Trophy,
+  X,
+  Heart,
+  Trash2,
+  Target,
+  Globe,
+  UserCheck,
+  Flame,
+  Lock,
+  Check,
+} from 'lucide-react';
 import { useSocialStore } from '@/stores/social-store';
 import { useProfileStore } from '@/stores/profile-store';
 import { useSettingsStore } from '@/stores/settings-store';
@@ -9,11 +25,32 @@ import { useSessionStore } from '@/stores/session-store';
 import { Tooltip as UITooltip } from '@/components/ui/Tooltip';
 import { useToast } from '@/components/ui/Toast';
 import { useI18n } from '@/i18n';
-import { formatRelativeTime, formatCurrency, getSessionProfit, formatDate, formatDuration, platformLabels } from '@/lib/utils';
-import type { PostType, AggregatedMTTSession, PlayerProfile, PlayerStats, SocialPost, SocialAuthorSummary, PostComment } from '@/types';
+import {
+  formatRelativeTime,
+  formatCurrency,
+  formatNumber,
+  getSessionProfit,
+  hasSessionProfit,
+  formatDate,
+  formatDuration,
+  formatPercent,
+  platformLabels,
+} from '@/lib/utils';
+import type {
+  PostType,
+  AggregatedMTTSession,
+  PlayerProfile,
+  PlayerStats,
+  SocialPost,
+  SocialAuthorSummary,
+  PostComment,
+  Currency,
+  GoalType,
+} from '@/types';
 import { Avatar } from '@/components/ui/Avatar';
 import { PublicProfileModal } from '@/components/ui/PublicProfileModal';
 import { profileService } from '@/lib/services/profile-service';
+import { sanitizeSessionSnapshot } from '@/lib/services/social-service';
 import styles from './page.module.css';
 
 // ── Constants ──
@@ -46,37 +83,47 @@ function PostTypeBadge({ type }: { type: PostType }) {
 
 /**
  * SocialPage — Community feed, discussions, leaderboard, and profile discovery.
- * Prevents identity spoofing by reading joined author metadata, validates submission locks,
- * and uses real database community leaderboard stats.
  */
 export default function SocialPage() {
-  const { t, locale } = useI18n();
+  const { t, locale, formatMessage } = useI18n();
   const { toast } = useToast();
-  const posts = useSocialStore(s => s.feed);
-  const following = useSocialStore(s => s.following);
-  const leaderboard = useSocialStore(s => s.leaderboard);
-  const loadLeaderboard = useSocialStore(s => s.loadLeaderboard);
-  const addPost = useSocialStore(s => s.addPost);
-  const toggleLike = useSocialStore(s => s.toggleLike);
-  const addComment = useSocialStore(s => s.addComment);
-  const deletePost = useSocialStore(s => s.deletePost);
-  const deleteComment = useSocialStore(s => s.deleteComment);
-  const hasMore = useSocialStore(s => s.hasMore);
-  const loadMore = useSocialStore(s => s.loadMore);
-  const follow = useSocialStore(s => s.followUser);
+  const posts = useSocialStore((s) => s.feed);
+  const feedMode = useSocialStore((s) => s.feedMode);
+  const loadFeed = useSocialStore((s) => s.loadFeed);
+  const following = useSocialStore((s) => s.following);
+  const leaderboard = useSocialStore((s) => s.leaderboard);
+  const loadLeaderboard = useSocialStore((s) => s.loadLeaderboard);
+  const addPost = useSocialStore((s) => s.addPost);
+  const toggleLike = useSocialStore((s) => s.toggleLike);
+  const addComment = useSocialStore((s) => s.addComment);
+  const loadAllComments = useSocialStore((s) => s.loadAllComments);
+  const deletePost = useSocialStore((s) => s.deletePost);
+  const deleteComment = useSocialStore((s) => s.deleteComment);
+  const hasMore = useSocialStore((s) => s.hasMore);
+  const isLoadingFeed = useSocialStore((s) => s.isLoadingFeed);
+  const isLoadingMore = useSocialStore((s) => s.isLoadingMore);
+  const loadMore = useSocialStore((s) => s.loadMore);
+  const follow = useSocialStore((s) => s.followUser);
 
-  const players = useProfileStore(s => s.players);
-  const profile = useProfileStore(s => s.profile);
-  const settings = useSettingsStore(s => s.settings);
+  const players = useProfileStore((s) => s.players);
+  const profile = useProfileStore((s) => s.profile);
+  const settings = useSettingsStore((s) => s.settings);
   const currency = settings?.currency || 'EUR';
-  const mySessions = useSessionStore(s => s.sessions);
+  const mySessions = useSessionStore((s) => s.sessions);
 
-  const [feedMode, setFeedMode] = useState<'community' | 'following'>('community');
+  const isDemoActive = profile?.demoStatus === 'active';
+
+  const [mobileSection, setMobileSection] = useState<'feed' | 'leaderboard' | 'discover'>('feed');
   const [newPost, setNewPost] = useState('');
   const [composerFocused, setComposerFocused] = useState(false);
   const [showSessionPicker, setShowSessionPicker] = useState(false);
   const [isSubmittingPost, setIsSubmittingPost] = useState(false);
   const [submittingCommentPostId, setSubmittingCommentPostId] = useState<string | null>(null);
+  const [loadingCommentsPostId, setLoadingCommentsPostId] = useState<string | null>(null);
+  const [confirmDeletePostId, setConfirmDeletePostId] = useState<string | null>(null);
+  const [confirmDeleteCommentId, setConfirmDeleteCommentId] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [pendingFollowId, setPendingFollowId] = useState<string | null>(null);
 
   // Attached session state
   const [attachedSession, setAttachedSession] = useState<AggregatedMTTSession | null>(null);
@@ -85,114 +132,146 @@ export default function SocialPage() {
   const [expandedComments, setExpandedComments] = useState<Record<string, boolean>>({});
 
   // Public Profile Modal State
-  const [selectedProfile, setSelectedProfile] = useState<{ profile: PlayerProfile; stats: Partial<PlayerStats> | null } | null>(null);
+  const [selectedProfile, setSelectedProfile] = useState<{
+    profile: PlayerProfile;
+    stats: Partial<PlayerStats> | null;
+  } | null>(null);
 
-  // Load verified community leaderboard on mount
+  // Silent stale-while-revalidate leaderboard refresh on mount (reflects privacy/session edits)
   useEffect(() => {
-    if (leaderboard.length === 0) {
-      loadLeaderboard().catch(err => console.error('Failed to load leaderboard:', err));
-    }
-  }, [leaderboard.length, loadLeaderboard]);
+    loadLeaderboard().catch((err) => console.error('Failed to load leaderboard:', err));
+  }, [loadLeaderboard]);
 
-  // Robust Author Resolution (Fixes D4.1 — Never fall back to active profile for other users)
-  const getPostAuthor = useCallback((post: SocialPost): SocialAuthorSummary => {
-    if (post.author) return post.author;
-    if (post.authorId === profile?.id) {
-      return {
-        id: profile.id,
-        username: profile.username,
-        displayName: profile.displayName,
-        avatar: profile.avatar,
-      };
+  // Refresh Following feed on mount when returning to Social in 'following' mode
+  useEffect(() => {
+    if (useSocialStore.getState().feedMode === 'following') {
+      loadFeed('following').catch((err) => console.error('Failed to refresh following feed:', err));
     }
-    const match = players.find(p => p.id === post.authorId);
-    if (match) {
-      return {
-        id: match.id,
-        username: match.username,
-        displayName: match.displayName,
-        avatar: match.avatar,
-      };
-    }
-    return {
-      id: post.authorId,
-      username: 'grinder',
-      displayName: 'Grinder',
-      avatar: '',
-    };
-  }, [profile, players]);
+  }, [loadFeed]);
 
-  const getCommentAuthor = useCallback((comment: PostComment): SocialAuthorSummary => {
-    if (comment.author) return comment.author;
-    if (comment.authorId === profile?.id) {
-      return {
-        id: profile.id,
-        username: profile.username,
-        displayName: profile.displayName,
-        avatar: profile.avatar,
-      };
-    }
-    const match = players.find(p => p.id === comment.authorId);
-    if (match) {
-      return {
-        id: match.id,
-        username: match.username,
-        displayName: match.displayName,
-        avatar: match.avatar,
-      };
-    }
-    return {
-      id: comment.authorId,
-      username: 'grinder',
-      displayName: 'Grinder',
-      avatar: '',
-    };
-  }, [profile, players]);
+  const handleSwitchFeedMode = useCallback(
+    (mode: 'global' | 'following') => {
+      setMobileSection('feed');
+      if (mode !== feedMode || mode === 'following' || posts.length === 0) {
+        loadFeed(mode).catch((err) => console.error('Failed to switch feed mode:', err));
+      }
+    },
+    [feedMode, posts.length, loadFeed]
+  );
 
-  // Feed filtering
-  const feedPosts = useMemo(() => {
-    const list = feedMode === 'community'
-      ? posts
-      : posts.filter(p => following.includes(p.authorId) || p.authorId === profile?.id);
-    return [...list].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-  }, [posts, following, profile?.id, feedMode]);
+  // Robust Author Resolution (always prioritize live own profile so Settings edits reflect immediately)
+  const getPostAuthor = useCallback(
+    (post: SocialPost): SocialAuthorSummary => {
+      if (post.authorId === profile?.id && profile) {
+        return {
+          id: profile.id,
+          username: profile.username,
+          displayName: profile.displayName,
+          avatar: profile.avatar,
+          currency: profile.displayCurrency || currency,
+        };
+      }
+      if (post.author) return post.author;
+      const match = players.find((p) => p.id === post.authorId);
+      if (match) {
+        return {
+          id: match.id,
+          username: match.username,
+          displayName: match.displayName,
+          avatar: match.avatar,
+          currency: match.displayCurrency,
+        };
+      }
+      return {
+        id: post.authorId,
+        username: t.social.grinderFallback.toLowerCase(),
+        displayName: t.social.grinderFallback,
+        avatar: '',
+      };
+    },
+    [profile, currency, players, t.social.grinderFallback]
+  );
 
-  const handleSharePost = useCallback(async (post: SocialPost) => {
-    const author = getPostAuthor(post);
-    let summary = `${author.displayName} (@${author.username}) on GrindHub:\n`;
-    if (post.content) summary += `"${post.content}"\n`;
-    if (post.sessionData) {
-      const profit = getSessionProfit(post.sessionData as AggregatedMTTSession);
-      summary += `Session: ${formatCurrency(profit, currency, true)} (${post.sessionData.eventCount || 0} MTTs · ${post.sessionData.cashesCount || 0} ITM)`;
-    }
-    try {
-      await navigator.clipboard.writeText(summary.trim());
-      toast.success(t.social.copiedPostToast || 'Post summary copied to clipboard!');
-    } catch {
-      toast.error(t.social.copyErrorToast || 'Could not copy to clipboard.');
-    }
-  }, [getPostAuthor, currency, toast, t.social]);
+  const getCommentAuthor = useCallback(
+    (comment: PostComment): SocialAuthorSummary => {
+      if (comment.authorId === profile?.id && profile) {
+        return {
+          id: profile.id,
+          username: profile.username,
+          displayName: profile.displayName,
+          avatar: profile.avatar,
+        };
+      }
+      if (comment.author) return comment.author;
+      const match = players.find((p) => p.id === comment.authorId);
+      if (match) {
+        return {
+          id: match.id,
+          username: match.username,
+          displayName: match.displayName,
+          avatar: match.avatar,
+        };
+      }
+      return {
+        id: comment.authorId,
+        username: t.social.grinderFallback.toLowerCase(),
+        displayName: t.social.grinderFallback,
+        avatar: '',
+      };
+    },
+    [profile, players, t.social.grinderFallback]
+  );
+
+  const handleSharePost = useCallback(
+    async (post: SocialPost) => {
+      const author = getPostAuthor(post);
+      const postCurrency = post.sessionData?.currency || author.currency || currency;
+      let summary = `${author.displayName} (@${author.username}) ${t.social.sharePrefix}:\n`;
+      if (post.content) summary += `"${post.content}"\n`;
+      if (post.sessionData) {
+        const eventsInfo = `${post.sessionData.eventCount || 0} ${t.social.mttsLabel} · ${post.sessionData.cashesCount || 0} ITM`;
+        if (hasSessionProfit(post.sessionData)) {
+          const profit = getSessionProfit(post.sessionData);
+          summary += `${t.social.shareSessionPrefix}: ${formatCurrency(profit, postCurrency, true)} (${eventsInfo})`;
+        } else {
+          summary += `${t.social.shareSessionPrefix}: ${eventsInfo}`;
+        }
+      }
+      try {
+        await navigator.clipboard.writeText(summary.trim());
+        toast.success(t.social.copiedPostToast);
+      } catch {
+        toast.error(t.social.copyErrorToast);
+      }
+    },
+    [getPostAuthor, currency, toast, t.social]
+  );
 
   // Suggested players
   const suggestedPlayers = useMemo(() => {
     return players
-      .filter(p => !following.includes(p.id) && p.id !== profile?.id && !p.isCurrentUser)
+      .filter((p) => !following.includes(p.id) && p.id !== profile?.id && !p.isCurrentUser)
       .slice(0, 5);
   }, [players, following, profile?.id]);
 
-  // Modal Escape key listener
+  // Modal Escape key & scroll lock
   useEffect(() => {
+    if (!showSessionPicker) return;
     const handleEsc = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setShowSessionPicker(false);
     };
-    if (showSessionPicker) window.addEventListener('keydown', handleEsc);
-    return () => window.removeEventListener('keydown', handleEsc);
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    window.addEventListener('keydown', handleEsc);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', handleEsc);
+    };
   }, [showSessionPicker]);
 
-  // Handle open session picker with demo mode safety
   const handleOpenSessionPicker = () => {
-    if (profile?.demoStatus === 'active') {
-      toast.info(t.social.demoShareBlocked || 'Session sharing is disabled while in Demo Mode. Clear demo data in Dashboard to share real sessions with the community.');
+    if (isDemoActive) {
+      toast.info(t.social.demoShareBlocked);
       return;
     }
     setShowSessionPicker(true);
@@ -200,23 +279,29 @@ export default function SocialPage() {
 
   const handlePostSubmit = useCallback(async () => {
     if (isSubmittingPost) return;
-    if (!newPost.trim() && !attachedSession) return;
-    if (newPost.length > MAX_POST_LENGTH) return;
-
-    if (attachedSession && profile?.demoStatus === 'active') {
-      toast.info(t.social.demoShareBlocked || 'Cannot share demo sessions to the public feed.');
+    if (isDemoActive) {
+      toast.info(t.social.demoBlockedPost);
       return;
     }
+    if (!newPost.trim() && !attachedSession) return;
+    if (newPost.length > MAX_POST_LENGTH) return;
 
     setIsSubmittingPost(true);
     try {
       const postType: PostType = attachedSession ? 'session_result' : 'text';
+      const includeMonetary = profile?.privacy?.showProfit ?? false;
+      const sanitizedSnapshot = attachedSession
+        ? sanitizeSessionSnapshot(
+            { ...attachedSession, currency },
+            includeMonetary
+          )
+        : undefined;
 
       await addPost({
         authorId: profile?.id || '',
         type: postType,
         content: newPost.trim(),
-        sessionData: attachedSession || undefined,
+        sessionData: sanitizedSnapshot,
         isPublic: true,
       });
 
@@ -226,47 +311,250 @@ export default function SocialPage() {
       toast.success(t.social.postPublishedToast);
     } catch (err) {
       console.error('Failed to submit post:', err);
-      toast.error(t.social.postErrorToast || 'Failed to publish post. Please try again.');
+      toast.error(t.social.postErrorToast);
     } finally {
       setIsSubmittingPost(false);
     }
-  }, [isSubmittingPost, newPost, attachedSession, profile, addPost, toast, t.social]);
+  }, [isSubmittingPost, isDemoActive, newPost, attachedSession, profile, currency, addPost, toast, t.social]);
 
-  // View Public Profile
-  const handleViewProfile = useCallback(async (userId: string) => {
-    try {
-      const data = await profileService.fetchPublicProfile(userId);
-      if (data && data.profile) {
-        setSelectedProfile(data);
+  const handleViewProfile = useCallback(
+    async (userId: string) => {
+      try {
+        const data = await profileService.fetchPublicProfile(userId);
+        if (data && data.profile) {
+          setSelectedProfile(data);
+        }
+      } catch (err) {
+        console.error('Error fetching public profile:', err);
+        toast.error(t.common.error);
       }
-    } catch (err) {
-      console.error('Error fetching public profile:', err);
-    }
-  }, []);
+    },
+    [toast, t.common.error]
+  );
 
-  // Comment
-  const handleComment = useCallback(async (postId: string) => {
-    const text = commentInputs[postId]?.trim();
-    if (!text || submittingCommentPostId === postId) return;
+  const handleToggleLike = useCallback(
+    async (postId: string) => {
+      if (isDemoActive) {
+        toast.info(t.social.demoBlockedPost);
+        return;
+      }
+      try {
+        await toggleLike(postId);
+      } catch {
+        toast.error(t.social.likeError);
+      }
+    },
+    [isDemoActive, toggleLike, toast, t.social.demoBlockedPost, t.social.likeError]
+  );
 
-    setSubmittingCommentPostId(postId);
+  const handleLoadMore = useCallback(async () => {
     try {
-      await addComment(postId, text);
-      setCommentInputs(prev => ({ ...prev, [postId]: '' }));
-    } catch (err) {
-      console.error('Error submitting comment:', err);
-      toast.error(t.social.commentErrorToast || 'Failed to post comment. Please try again.');
-    } finally {
-      setSubmittingCommentPostId(null);
+      await loadMore();
+    } catch {
+      toast.error(t.social.loadMoreError);
     }
-  }, [commentInputs, submittingCommentPostId, addComment, toast, t.social]);
+  }, [loadMore, toast, t.social.loadMoreError]);
+
+  const handleLoadAllComments = useCallback(
+    async (postId: string) => {
+      if (loadingCommentsPostId === postId) return;
+      setLoadingCommentsPostId(postId);
+      try {
+        await loadAllComments(postId);
+      } catch (err) {
+        console.error('Failed to load all comments:', err);
+        toast.error(t.social.loadMoreError);
+      } finally {
+        setLoadingCommentsPostId(null);
+      }
+    },
+    [loadingCommentsPostId, loadAllComments, toast, t.social.loadMoreError]
+  );
+
+  const formatGoalTarget = useCallback(
+    (data: Record<string, unknown>, fallbackCurrency: Currency): string | null => {
+      if (data.target === undefined || data.target === null || data.target === '') {
+        return null;
+      }
+      const numTarget = Number(data.target);
+      if (!Number.isFinite(numTarget)) return String(data.target);
+
+      const gType = data.goalType as GoalType | undefined;
+      const gCurrency: Currency =
+        data.currency === 'USD' || data.currency === 'GBP' || data.currency === 'EUR'
+          ? data.currency
+          : fallbackCurrency;
+
+      switch (gType) {
+        case 'profit':
+        case 'bankroll':
+          return formatCurrency(numTarget, gCurrency);
+        case 'roi':
+          return `${numTarget}%`;
+        case 'volume':
+          return `${formatNumber(numTarget, 0, locale)} ${t.social.mttsLabel}`;
+        case 'time':
+          return `${numTarget}h`;
+        default:
+          return formatNumber(numTarget, 0, locale);
+      }
+    },
+    [locale, t.social.mttsLabel]
+  );
+
+  const handleComment = useCallback(
+    async (postId: string) => {
+      if (isDemoActive) {
+        toast.info(t.social.demoBlockedPost);
+        return;
+      }
+      const text = commentInputs[postId]?.trim();
+      if (!text || submittingCommentPostId === postId) return;
+
+      setSubmittingCommentPostId(postId);
+      try {
+        await addComment(postId, text);
+        setCommentInputs((prev) => ({ ...prev, [postId]: '' }));
+      } catch (err) {
+        console.error('Error submitting comment:', err);
+        toast.error(t.social.commentErrorToast);
+      } finally {
+        setSubmittingCommentPostId(null);
+      }
+    },
+    [isDemoActive, commentInputs, submittingCommentPostId, addComment, toast, t.social]
+  );
+
+  const handleDeletePost = useCallback(
+    async (postId: string) => {
+      if (deletingId === postId) return;
+      setDeletingId(postId);
+      try {
+        await deletePost(postId);
+        setConfirmDeletePostId(null);
+      } catch (err) {
+        console.error('Failed to delete post:', err);
+        toast.error(t.social.deleteError);
+      } finally {
+        setDeletingId(null);
+      }
+    },
+    [deletingId, deletePost, toast, t.social.deleteError]
+  );
+
+  const handleDeleteComment = useCallback(
+    async (postId: string, commentId: string) => {
+      if (deletingId === commentId) return;
+      setDeletingId(commentId);
+      try {
+        await deleteComment(postId, commentId);
+        setConfirmDeleteCommentId(null);
+      } catch (err) {
+        console.error('Failed to delete comment:', err);
+        toast.error(t.social.deleteError);
+      } finally {
+        setDeletingId(null);
+      }
+    },
+    [deletingId, deleteComment, toast, t.social.deleteError]
+  );
+
+  const handleFollowUser = useCallback(
+    async (targetId: string) => {
+      if (pendingFollowId === targetId) return;
+      if (isDemoActive) {
+        toast.info(t.social.demoBlockedPost);
+        return;
+      }
+      setPendingFollowId(targetId);
+      try {
+        await follow(targetId);
+      } catch (err) {
+        console.error('Failed to follow user:', err);
+        toast.error(t.social.followError);
+      } finally {
+        setPendingFollowId(null);
+      }
+    },
+    [pendingFollowId, isDemoActive, follow, toast, t.social]
+  );
 
   const toggleComments = useCallback((postId: string) => {
-    setExpandedComments(prev => ({ ...prev, [postId]: !prev[postId] }));
+    setExpandedComments((prev) => ({ ...prev, [postId]: !prev[postId] }));
   }, []);
 
   const charCount = newPost.length;
   const charOverLimit = charCount > MAX_POST_LENGTH;
+
+  const sessionPickerModalNode =
+    showSessionPicker && typeof document !== 'undefined'
+      ? createPortal(
+          <div
+            className={styles.modalOverlay}
+            onClick={() => setShowSessionPicker(false)}
+            role="dialog"
+            aria-modal="true"
+            aria-label={t.social.selectSessionModal}
+          >
+            <div className={styles.modal} onClick={(e) => e.stopPropagation()}>
+              <div className={styles.modalHeader}>
+                <h2>{t.social.selectSessionModal}</h2>
+                <button
+                  type="button"
+                  className={styles.modalClose}
+                  onClick={() => setShowSessionPicker(false)}
+                  aria-label={t.common.closeModal}
+                >
+                  <X size={20} />
+                </button>
+              </div>
+              <div className={styles.sessionListPicker}>
+                {mySessions.length === 0 ? (
+                  <p className={styles.sidebarEmpty}>{t.social.noSessionsToShare}</p>
+                ) : (
+                  [...mySessions]
+                    .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())
+                    .slice(0, 15)
+                    .map((s) => {
+                      const prof = getSessionProfit(s);
+                      return (
+                        <button
+                          type="button"
+                          key={s.id}
+                          className={styles.sessionPickerItem}
+                          onClick={() => {
+                            setAttachedSession(s);
+                            setShowSessionPicker(false);
+                          }}
+                        >
+                          <div className={styles.sessionPickerLeft}>
+                            <span className={styles.sessionPickerDate}>
+                              {formatDate(s.date, locale)}
+                            </span>
+                            <span className={styles.sessionPickerMeta}>
+                              {s.eventCount} {t.profile.mttsUnit} ·{' '}
+                              {s.platforms
+                                .map((p) => platformLabels[p as keyof typeof platformLabels] || p)
+                                .join(', ')}
+                            </span>
+                          </div>
+                          <span
+                            className={`${styles.sessionPickerRight} ${
+                              prof >= 0 ? styles.profitPos : styles.profitNeg
+                            }`}
+                          >
+                            {formatCurrency(prof, currency, true)}
+                          </span>
+                        </button>
+                      );
+                    })
+                )}
+              </div>
+            </div>
+          </div>,
+          document.body
+        )
+      : null;
 
   return (
     <div className="page-container">
@@ -274,18 +562,65 @@ export default function SocialPage() {
       <div className="page-header">
         <h1 className="page-title" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
           {t.social.title}
-          <UITooltip content={t.tooltips?.socialFeed || 'Posts are visible to the community. Your private ledger balance is never shared.'} position="right" />
+          <UITooltip content={t.tooltips.socialFeed} position="right" />
         </h1>
+      </div>
+
+      {/* Mobile/Tablet Section Switcher (<= 1024px) */}
+      <div className={styles.mobileSectionTabs}>
+        <button
+          type="button"
+          className={`${styles.mobileSectionTab} ${mobileSection === 'feed' ? styles.mobileSectionTabActive : ''}`}
+          onClick={() => setMobileSection('feed')}
+        >
+          <Globe size={14} /> {t.social.communityFeedTab}
+        </button>
+        <button
+          type="button"
+          className={`${styles.mobileSectionTab} ${mobileSection === 'leaderboard' ? styles.mobileSectionTabActive : ''}`}
+          onClick={() => setMobileSection('leaderboard')}
+        >
+          <Flame size={14} /> {t.social.leaderboardTab}
+        </button>
+        <button
+          type="button"
+          className={`${styles.mobileSectionTab} ${mobileSection === 'discover' ? styles.mobileSectionTabActive : ''}`}
+          onClick={() => setMobileSection('discover')}
+        >
+          <Users size={14} /> {t.social.discoverTab}
+        </button>
       </div>
 
       <div className={styles.layout}>
         {/* ── Main Column ── */}
-        <main className={styles.mainColumn}>
+        <main
+          className={`${styles.mainColumn} ${mobileSection !== 'feed' ? styles.hideOnMobileTab : ''}`}
+        >
           {/* ── Post Composer ── */}
-          <div className={`${styles.composer} ${composerFocused || attachedSession ? styles.composerFocused : ''}`}>
+          <div
+            className={`${styles.composer} ${
+              composerFocused || attachedSession ? styles.composerFocused : ''
+            }`}
+          >
+            {isDemoActive && (
+              <div
+                style={{
+                  marginBottom: '12px',
+                  padding: '8px 12px',
+                  borderRadius: 'var(--radius-md)',
+                  background: 'rgba(255, 184, 0, 0.1)',
+                  border: '1px solid rgba(255, 184, 0, 0.3)',
+                  color: 'var(--accent-gold)',
+                  fontSize: '12px',
+                  fontWeight: 600,
+                }}
+              >
+                {t.social.demoBlockedPost}
+              </div>
+            )}
             <div className={styles.composerTop}>
               <Avatar
-                name={profile?.displayName || 'You'}
+                name={profile?.displayName || t.social.youLabel}
                 src={profile?.avatar}
                 size="md"
               />
@@ -294,9 +629,12 @@ export default function SocialPage() {
                   className={styles.composerTextarea}
                   placeholder={t.social.whatsOnYourMind}
                   value={newPost}
-                  onChange={e => setNewPost(e.target.value)}
+                  disabled={isDemoActive}
+                  onChange={(e) => setNewPost(e.target.value)}
                   onFocus={() => setComposerFocused(true)}
-                  onBlur={() => { if (!newPost.trim() && !attachedSession) setComposerFocused(false); }}
+                  onBlur={() => {
+                    if (!newPost.trim() && !attachedSession) setComposerFocused(false);
+                  }}
                   rows={composerFocused || attachedSession ? 3 : 1}
                 />
 
@@ -308,24 +646,45 @@ export default function SocialPage() {
                         <Trophy size={16} className="text-gold" />
                         {t.social.aggregatedSession}
                       </span>
-                      <button className={styles.modalClose} onClick={() => setAttachedSession(null)}>
+                      <button
+                        type="button"
+                        className={styles.modalClose}
+                        onClick={() => setAttachedSession(null)}
+                        aria-label={t.common.closeModal}
+                      >
                         <X size={14} />
                       </button>
                     </div>
                     <div className={styles.sessionEmbedMetrics}>
                       <div className={styles.embedMetric}>
                         <span className={styles.embedMetricLabel}>{t.sessions.profit}</span>
-                        <span className={`${styles.embedMetricValue} ${getSessionProfit(attachedSession) >= 0 ? styles.profitPos : styles.profitNeg}`}>
-                          {formatCurrency(getSessionProfit(attachedSession), currency, true)}
-                        </span>
+                        {profile?.privacy?.showProfit ? (
+                          <span
+                            className={`${styles.embedMetricValue} ${
+                              getSessionProfit(attachedSession) >= 0
+                                ? styles.profitPos
+                                : styles.profitNeg
+                            }`}
+                          >
+                            {formatCurrency(getSessionProfit(attachedSession), currency, true)}
+                          </span>
+                        ) : (
+                          <span className={styles.privateProfitBadge}>
+                            <Lock size={13} /> {t.social.privateProfit}
+                          </span>
+                        )}
                       </div>
                       <div className={styles.embedMetric}>
                         <span className={styles.embedMetricLabel}>{t.social.eventsPlayed}</span>
-                        <span className={styles.embedMetricValue}>{attachedSession.eventCount}</span>
+                        <span className={styles.embedMetricValue}>
+                          {attachedSession.eventCount}
+                        </span>
                       </div>
                       <div className={styles.embedMetric}>
                         <span className={styles.embedMetricLabel}>{t.social.itmCashes}</span>
-                        <span className={styles.embedMetricValue}>{attachedSession.cashesCount}</span>
+                        <span className={styles.embedMetricValue}>
+                          {attachedSession.cashesCount}
+                        </span>
                       </div>
                     </div>
                   </div>
@@ -337,7 +696,10 @@ export default function SocialPage() {
               <div className={styles.composerTools}>
                 <button
                   type="button"
-                  className={`${styles.composerToolBtn} ${attachedSession ? styles.composerToolBtnActive : ''}`}
+                  disabled={isDemoActive}
+                  className={`${styles.composerToolBtn} ${
+                    attachedSession ? styles.composerToolBtnActive : ''
+                  }`}
                   onClick={handleOpenSessionPicker}
                 >
                   <Share2 size={14} />
@@ -346,13 +708,21 @@ export default function SocialPage() {
               </div>
 
               <div className={styles.composerRight}>
-                <span className={`${styles.charCount} ${charOverLimit ? styles.charCountOver : ''}`}>
+                <span
+                  className={`${styles.charCount} ${charOverLimit ? styles.charCountOver : ''}`}
+                >
                   {charCount}/{MAX_POST_LENGTH}
                 </span>
                 <button
+                  type="button"
                   className={styles.postBtn}
                   onClick={handlePostSubmit}
-                  disabled={(!newPost.trim() && !attachedSession) || charOverLimit || isSubmittingPost}
+                  disabled={
+                    isDemoActive ||
+                    (!newPost.trim() && !attachedSession) ||
+                    charOverLimit ||
+                    isSubmittingPost
+                  }
                 >
                   <Send size={14} />
                   {isSubmittingPost ? t.social.posting : t.social.post}
@@ -361,32 +731,50 @@ export default function SocialPage() {
             </div>
           </div>
 
-          {/* ── Feed Mode Tabs (Community vs Following) ── */}
-          <div style={{ display: 'flex', gap: '8px', marginBottom: '16px' }}>
+          {/* ── Feed Mode Tabs (Global vs Following) ── */}
+          <div style={{ display: 'flex', gap: '8px', marginBottom: '16px', flexWrap: 'wrap' }}>
             <button
               type="button"
-              onClick={() => setFeedMode('community')}
+              onClick={() => handleSwitchFeedMode('global')}
               style={{
-                display: 'inline-flex', alignItems: 'center', gap: '6px',
-                padding: '8px 16px', borderRadius: 'var(--radius-md)', fontSize: '13px', fontWeight: 600,
-                cursor: 'pointer', transition: 'all 0.15s ease',
-                background: feedMode === 'community' ? 'var(--accent-blue-bg)' : 'var(--bg-glass)',
-                color: feedMode === 'community' ? 'var(--accent-blue)' : 'var(--text-secondary)',
-                border: `1px solid ${feedMode === 'community' ? 'var(--accent-blue)' : 'var(--border-primary)'}`
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '6px',
+                padding: '8px 16px',
+                borderRadius: 'var(--radius-md)',
+                fontSize: '13px',
+                fontWeight: 600,
+                cursor: 'pointer',
+                transition: 'all 0.15s ease',
+                background: feedMode === 'global' ? 'var(--accent-blue-bg)' : 'var(--bg-glass)',
+                color: feedMode === 'global' ? 'var(--accent-blue)' : 'var(--text-secondary)',
+                border: `1px solid ${
+                  feedMode === 'global' ? 'var(--accent-blue)' : 'var(--border-primary)'
+                }`,
               }}
             >
-              <Globe size={14} /> {t.social.communityFeedTab} ({posts.length})
+              <Globe size={14} /> {t.social.communityFeedTab}
             </button>
             <button
               type="button"
-              onClick={() => setFeedMode('following')}
+              onClick={() => handleSwitchFeedMode('following')}
               style={{
-                display: 'inline-flex', alignItems: 'center', gap: '6px',
-                padding: '8px 16px', borderRadius: 'var(--radius-md)', fontSize: '13px', fontWeight: 600,
-                cursor: 'pointer', transition: 'all 0.15s ease',
-                background: feedMode === 'following' ? 'var(--accent-purple-bg)' : 'var(--bg-glass)',
-                color: feedMode === 'following' ? 'var(--accent-purple)' : 'var(--text-secondary)',
-                border: `1px solid ${feedMode === 'following' ? 'var(--accent-purple)' : 'var(--border-primary)'}`
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '6px',
+                padding: '8px 16px',
+                borderRadius: 'var(--radius-md)',
+                fontSize: '13px',
+                fontWeight: 600,
+                cursor: 'pointer',
+                transition: 'all 0.15s ease',
+                background:
+                  feedMode === 'following' ? 'var(--accent-purple-bg)' : 'var(--bg-glass)',
+                color:
+                  feedMode === 'following' ? 'var(--accent-purple)' : 'var(--text-secondary)',
+                border: `1px solid ${
+                  feedMode === 'following' ? 'var(--accent-purple)' : 'var(--border-primary)'
+                }`,
               }}
             >
               <UserCheck size={14} /> {t.social.followingTab} ({following.length})
@@ -395,81 +783,179 @@ export default function SocialPage() {
 
           {/* ── Feed ── */}
           <div className={styles.feed}>
-            {feedPosts.length === 0 ? (
+            {isLoadingFeed ? (
+              <div className={styles.empty}>
+                <p className={styles.emptySubtitle}>{t.common.loading}</p>
+              </div>
+            ) : posts.length === 0 ? (
               <div className={styles.empty}>
                 <div className={styles.emptyIcon}>♠</div>
                 <p className={styles.emptyTitle}>{t.social.noPostsYet}</p>
                 <p className={styles.emptySubtitle}>{t.social.followPlayers}</p>
               </div>
             ) : (
-              feedPosts.map((post, i) => {
+              posts.map((post, i) => {
                 const author = getPostAuthor(post);
-                const isLiked = post.kudos.includes(profile?.id || '');
+                const isLiked =
+                  post.viewerHasKudoed || post.kudos.includes(profile?.id || '');
+                const kudosCount = post.kudosCount ?? post.kudos.length;
+                const commentsCount = post.commentsCount ?? post.comments.length;
                 const isCommentsOpen = expandedComments[post.id] ?? false;
                 const isAuthor = post.authorId === profile?.id;
+                const hasMonetaryProfit = hasSessionProfit(post.sessionData);
+                const sessionProfit = hasMonetaryProfit
+                  ? getSessionProfit(post.sessionData!)
+                  : 0;
+                const postCurrency =
+                  post.sessionData?.currency || author.currency || currency;
 
                 return (
-                  <article key={post.id} id={`post-${post.id}`} className={styles.postCard} style={{ animationDelay: `${i * 50}ms` }}>
+                  <article
+                    key={post.id}
+                    id={`post-${post.id}`}
+                    className={styles.postCard}
+                    style={{ animationDelay: `${Math.min(i, 10) * 40}ms` }}
+                  >
                     {/* Header */}
                     <div className={styles.postHeader}>
-                      <div className={styles.authorAvatarWrap} style={{ cursor: 'pointer' }} onClick={() => handleViewProfile(post.authorId)}>
+                      <button
+                        type="button"
+                        className={styles.authorAvatarWrap}
+                        onClick={() => handleViewProfile(post.authorId)}
+                        aria-label={author.displayName}
+                      >
                         <Avatar name={author.displayName} src={author.avatar} size="md" />
-                      </div>
+                      </button>
                       <div className={styles.postMeta}>
                         <div className={styles.postMetaTop}>
-                          <span className={styles.authorName} style={{ cursor: 'pointer' }} onClick={() => handleViewProfile(post.authorId)}>
+                          <button
+                            type="button"
+                            className={styles.authorName}
+                            onClick={() => handleViewProfile(post.authorId)}
+                          >
                             {author.displayName}
-                          </span>
+                          </button>
                           <span className={styles.authorUsername}>@{author.username}</span>
                           <PostTypeBadge type={post.type} />
                         </div>
-                        <span className={styles.postTime}>{formatRelativeTime(post.createdAt, locale)}</span>
+                        <span className={styles.postTime}>
+                          {formatRelativeTime(post.createdAt, locale)}
+                        </span>
                       </div>
                       {isAuthor && (
-                        <button className={styles.actionBtn} onClick={() => deletePost(post.id)} title={t.common.delete} style={{ marginLeft: 'auto' }}>
-                          <Trash2 size={14} />
-                        </button>
+                        <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: '4px' }}>
+                          {confirmDeletePostId === post.id ? (
+                            <>
+                              <button
+                                type="button"
+                                className={styles.actionBtn}
+                                disabled={deletingId === post.id}
+                                onClick={() => handleDeletePost(post.id)}
+                                title={t.social.confirmDeletePost}
+                                aria-label={t.common.confirm}
+                                style={{ color: 'var(--accent-red)' }}
+                              >
+                                <Check size={14} />
+                              </button>
+                              <button
+                                type="button"
+                                className={styles.actionBtn}
+                                onClick={() => setConfirmDeletePostId(null)}
+                                title={t.common.cancel}
+                                aria-label={t.common.cancel}
+                              >
+                                <X size={14} />
+                              </button>
+                            </>
+                          ) : (
+                            <button
+                              type="button"
+                              className={styles.actionBtn}
+                              onClick={() => setConfirmDeletePostId(post.id)}
+                              title={t.common.delete}
+                              aria-label={t.common.delete}
+                            >
+                              <Trash2 size={14} />
+                            </button>
+                          )}
+                        </div>
                       )}
                     </div>
 
                     {/* Content */}
-                    {post.content && (
-                      <p className={styles.postContent}>{post.content}</p>
-                    )}
+                    {post.content && <p className={styles.postContent}>{post.content}</p>}
 
                     {/* Rich Session Embed */}
                     {post.sessionData && post.type === 'session_result' && (
-                      <div className={`${styles.sessionEmbed} ${getSessionProfit(post.sessionData as AggregatedMTTSession) < 0 ? styles.negativeProfit : ''}`}>
+                      <div
+                        className={`${styles.sessionEmbed} ${
+                          hasMonetaryProfit && sessionProfit < 0 ? styles.negativeProfit : ''
+                        }`}
+                      >
                         <div className={styles.sessionEmbedHeader}>
                           <span className={styles.sessionEmbedTitle}>
                             <Trophy size={16} className="text-gold" />
                             {t.social.sessionResultsTitle}
                           </span>
                           <span className={styles.sessionPickerMeta}>
-                            {formatDate(post.sessionData.date || new Date().toISOString(), locale)}
-                            {post.sessionData.duration ? ` · ${formatDuration(post.sessionData.duration)}` : ''}
+                            {formatDate(
+                              post.sessionData.date || new Date().toISOString(),
+                              locale
+                            )}
+                            {post.sessionData.duration
+                              ? ` · ${formatDuration(post.sessionData.duration)}`
+                              : ''}
                           </span>
                         </div>
                         <div className={styles.sessionEmbedMetrics}>
                           <div className={styles.embedMetric}>
                             <span className={styles.embedMetricLabel}>{t.sessions.profit}</span>
-                            <span className={`${styles.embedMetricValue} ${getSessionProfit(post.sessionData as AggregatedMTTSession) >= 0 ? styles.profitPos : styles.profitNeg}`}>
-                              {formatCurrency(getSessionProfit(post.sessionData as AggregatedMTTSession), currency, true)}
+                            {hasMonetaryProfit ? (
+                              <span
+                                className={`${styles.embedMetricValue} ${
+                                  sessionProfit >= 0 ? styles.profitPos : styles.profitNeg
+                                }`}
+                              >
+                                {formatCurrency(sessionProfit, postCurrency, true)}
+                              </span>
+                            ) : (
+                              <span className={styles.privateProfitBadge}>
+                                <Lock size={13} /> {t.social.privateProfit}
+                              </span>
+                            )}
+                          </div>
+                          <div className={styles.embedMetric}>
+                            <span className={styles.embedMetricLabel}>
+                              {t.social.eventsPlayed}
+                            </span>
+                            <span className={styles.embedMetricValue}>
+                              {post.sessionData.eventCount || 0}
                             </span>
                           </div>
                           <div className={styles.embedMetric}>
-                            <span className={styles.embedMetricLabel}>{t.social.eventsPlayed}</span>
-                            <span className={styles.embedMetricValue}>{post.sessionData.eventCount || 0}</span>
-                          </div>
-                          <div className={styles.embedMetric}>
                             <span className={styles.embedMetricLabel}>{t.social.itmCashes}</span>
-                            <span className={styles.embedMetricValue}>{post.sessionData.cashesCount || 0}</span>
+                            <span className={styles.embedMetricValue}>
+                              {post.sessionData.cashesCount || 0}
+                            </span>
                           </div>
                         </div>
                         {post.sessionData.platforms && post.sessionData.platforms.length > 0 && (
-                          <div style={{ marginTop: '12px', paddingTop: '12px', borderTop: '1px solid rgba(255,255,255,0.05)', display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                          <div
+                            style={{
+                              marginTop: '12px',
+                              paddingTop: '12px',
+                              borderTop: '1px solid rgba(255,255,255,0.05)',
+                              display: 'flex',
+                              gap: '8px',
+                              flexWrap: 'wrap',
+                            }}
+                          >
                             {post.sessionData.platforms.map((p, idx) => (
-                              <span key={idx} className={styles.typeBadge} style={{ fontSize: '10px' }}>
+                              <span
+                                key={idx}
+                                className={styles.typeBadge}
+                                style={{ fontSize: '10px' }}
+                              >
                                 {platformLabels[p as keyof typeof platformLabels] || p}
                               </span>
                             ))}
@@ -479,48 +965,97 @@ export default function SocialPage() {
                     )}
 
                     {/* Goal Completed Embed */}
-                    {post.type === 'goal_completed' && post.data && (
-                      <div className={styles.sessionEmbed} style={{ background: 'linear-gradient(to right, rgba(234, 179, 8, 0.1), rgba(234, 179, 8, 0.05))', borderColor: 'rgba(234, 179, 8, 0.2)' }}>
-                        <div className={styles.sessionEmbedHeader}>
-                          <span className={styles.sessionEmbedTitle}>
-                            <Target size={16} className="text-gold" />
-                            {t.social.goalCompleted}
-                          </span>
-                        </div>
-                        <div className={styles.sessionEmbedMetrics}>
-                          <div className={styles.embedMetric} style={{ width: '100%' }}>
-                            <span className={styles.embedMetricValue} style={{ fontSize: '16px', color: 'var(--text-primary)' }}>{String(post.data.goalTitle || '')}</span>
-                            <span className={styles.embedMetricLabel} style={{ marginTop: '4px' }}>{t.social.targetLabel} {String(post.data.target || '')}</span>
+                    {post.type === 'goal_completed' && post.data && (() => {
+                      const formattedTarget = formatGoalTarget(post.data, postCurrency);
+                      return (
+                        <div
+                          className={styles.sessionEmbed}
+                          style={{
+                            background:
+                              'linear-gradient(to right, rgba(234, 179, 8, 0.1), rgba(234, 179, 8, 0.05))',
+                            borderColor: 'rgba(234, 179, 8, 0.2)',
+                          }}
+                        >
+                          <div className={styles.sessionEmbedHeader}>
+                            <span className={styles.sessionEmbedTitle}>
+                              <Target size={16} className="text-gold" />
+                              {t.social.goalCompleted}
+                            </span>
+                          </div>
+                          <div className={styles.sessionEmbedMetrics}>
+                            <div className={styles.embedMetric} style={{ width: '100%' }}>
+                              <span
+                                className={styles.embedMetricValue}
+                                style={{ fontSize: '16px', color: 'var(--text-primary)' }}
+                              >
+                                {String(post.data.goalTitle || '')}
+                              </span>
+                              <span
+                                className={styles.embedMetricLabel}
+                                style={{
+                                  marginTop: '4px',
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: '4px',
+                                }}
+                              >
+                                {formattedTarget !== null ? (
+                                  <>
+                                    {t.social.targetLabel} {formattedTarget}
+                                  </>
+                                ) : (
+                                  <>
+                                    <Lock size={11} /> {t.social.privateTarget}
+                                  </>
+                                )}
+                              </span>
+                            </div>
                           </div>
                         </div>
-                      </div>
-                    )}
+                      );
+                    })()}
 
                     {/* Action Bar */}
                     <div className={styles.actionBar}>
                       <button
-                        className={`${styles.actionBtn} ${isLiked ? styles.actionBtnKudosActive : ''}`}
-                        onClick={() => toggleLike(post.id)}
+                        type="button"
+                        className={`${styles.actionBtn} ${
+                          isLiked ? styles.actionBtnKudosActive : ''
+                        }`}
+                        onClick={() => handleToggleLike(post.id)}
                       >
-                        <Heart size={16} className={styles.actionIcon} fill={isLiked ? "currentColor" : "none"} />
+                        <Heart
+                          size={16}
+                          className={styles.actionIcon}
+                          fill={isLiked ? 'currentColor' : 'none'}
+                        />
+                        {kudosCount > 0 && (
+                          <span className={styles.actionCount}>{kudosCount}</span>
+                        )}
                         <span className={styles.actionLabel}>
-                          {post.kudos.length > 0 ? post.kudos.length : ''} {post.kudos.length === 1 ? t.social.likeSingular : t.social.likePlural}
+                          {kudosCount === 1 ? t.social.likeSingular : t.social.likePlural}
                         </span>
                       </button>
                       <button
-                        className={`${styles.actionBtn} ${isCommentsOpen ? styles.actionBtnActive : ''}`}
+                        type="button"
+                        className={`${styles.actionBtn} ${
+                          isCommentsOpen ? styles.actionBtnActive : ''
+                        }`}
                         onClick={() => toggleComments(post.id)}
                       >
                         <MessageCircle size={16} className={styles.actionIcon} />
-                        <span className={styles.actionLabel}>
-                          {post.comments.length > 0 ? post.comments.length : ''} {t.social.comment}
-                        </span>
+                        {commentsCount > 0 && (
+                          <span className={styles.actionCount}>{commentsCount}</span>
+                        )}
+                        <span className={styles.actionLabel}>{t.social.comment}</span>
                       </button>
                       <button
+                        type="button"
                         className={styles.actionBtn}
                         style={{ marginLeft: 'auto' }}
                         onClick={() => handleSharePost(post)}
                         title={t.social.copyPostSummaryTitle}
+                        aria-label={t.social.copyPostSummaryTitle}
                       >
                         <Share2 size={16} className={styles.actionIcon} />
                       </button>
@@ -529,28 +1064,104 @@ export default function SocialPage() {
                     {/* Comments */}
                     {isCommentsOpen && (
                       <div className={styles.commentsSection}>
+                        {commentsCount > post.comments.length && (
+                          <button
+                            type="button"
+                            onClick={() => handleLoadAllComments(post.id)}
+                            disabled={loadingCommentsPostId === post.id}
+                            style={{
+                              background: 'transparent',
+                              border: 'none',
+                              color: 'var(--accent-blue-light)',
+                              fontSize: '12px',
+                              fontWeight: 600,
+                              cursor: loadingCommentsPostId === post.id ? 'wait' : 'pointer',
+                              padding: '0 0 10px',
+                              display: 'inline-block',
+                            }}
+                          >
+                            {loadingCommentsPostId === post.id
+                              ? t.common.loading
+                              : formatMessage('social.viewAllComments', { count: commentsCount })}
+                          </button>
+                        )}
                         {post.comments.length > 0 && (
                           <div className={styles.commentsList}>
-                            {post.comments.map(c => {
+                            {post.comments.map((c) => {
                               const cAuthor = getCommentAuthor(c);
                               const isCommentAuthor = c.authorId === profile?.id;
                               return (
                                 <div key={c.id} className={styles.commentItem}>
-                                  <Avatar name={cAuthor.displayName} src={cAuthor.avatar} size="sm" />
+                                  <button
+                                    type="button"
+                                    className={styles.authorAvatarWrap}
+                                    onClick={() => handleViewProfile(c.authorId)}
+                                    aria-label={cAuthor.displayName}
+                                  >
+                                    <Avatar
+                                      name={cAuthor.displayName}
+                                      src={cAuthor.avatar}
+                                      size="sm"
+                                    />
+                                  </button>
                                   <div className={styles.commentBubble}>
-                                    <span className={styles.commentAuthorName}>{cAuthor.displayName}</span>
+                                    <button
+                                      type="button"
+                                      className={styles.commentAuthorName}
+                                      onClick={() => handleViewProfile(c.authorId)}
+                                      style={{
+                                        background: 'transparent',
+                                        border: 'none',
+                                        padding: 0,
+                                        cursor: 'pointer',
+                                        textAlign: 'left',
+                                        alignSelf: 'flex-start',
+                                      }}
+                                    >
+                                      {cAuthor.displayName}
+                                    </button>
                                     <span className={styles.commentText}>{c.content}</span>
-                                    <span className={styles.commentTime}>{formatRelativeTime(c.createdAt, locale)}</span>
+                                    <span className={styles.commentTime}>
+                                      {formatRelativeTime(c.createdAt, locale)}
+                                    </span>
                                   </div>
                                   {(isCommentAuthor || isAuthor) && (
-                                    <button
-                                      className={styles.deleteCommentBtn}
-                                      onClick={() => deleteComment(post.id, c.id)}
-                                      style={{ background: 'none', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', padding: '2px', marginLeft: 'auto' }}
-                                      title={t.social.deleteCommentTitle}
-                                    >
-                                      <Trash2 size={12} />
-                                    </button>
+                                    <div style={{ marginLeft: 'auto', display: 'flex', gap: '2px' }}>
+                                      {confirmDeleteCommentId === c.id ? (
+                                        <>
+                                          <button
+                                            type="button"
+                                            className={styles.deleteCommentBtn}
+                                            disabled={deletingId === c.id}
+                                            onClick={() => handleDeleteComment(post.id, c.id)}
+                                            title={t.social.confirmDeleteComment}
+                                            aria-label={t.common.confirm}
+                                            style={{ color: 'var(--accent-red)' }}
+                                          >
+                                            <Check size={12} />
+                                          </button>
+                                          <button
+                                            type="button"
+                                            className={styles.deleteCommentBtn}
+                                            onClick={() => setConfirmDeleteCommentId(null)}
+                                            title={t.common.cancel}
+                                            aria-label={t.common.cancel}
+                                          >
+                                            <X size={12} />
+                                          </button>
+                                        </>
+                                      ) : (
+                                        <button
+                                          type="button"
+                                          className={styles.deleteCommentBtn}
+                                          onClick={() => setConfirmDeleteCommentId(c.id)}
+                                          title={t.social.deleteCommentTitle}
+                                          aria-label={t.social.deleteCommentTitle}
+                                        >
+                                          <Trash2 size={12} />
+                                        </button>
+                                      )}
+                                    </div>
                                   )}
                                 </div>
                               );
@@ -558,23 +1169,39 @@ export default function SocialPage() {
                           </div>
                         )}
                         <div className={styles.commentInputRow}>
-                          <Avatar name={profile?.displayName || 'You'} src={profile?.avatar} size="sm" />
+                          <Avatar
+                            name={profile?.displayName || t.social.youLabel}
+                            src={profile?.avatar}
+                            size="sm"
+                          />
                           <div className={styles.commentInputWrap}>
                             <input
                               type="text"
                               className={styles.commentInput}
                               placeholder={t.social.writeComment}
                               maxLength={500}
+                              disabled={isDemoActive}
                               value={commentInputs[post.id] || ''}
-                              onChange={e => setCommentInputs(prev => ({ ...prev, [post.id]: e.target.value }))}
-                              onKeyDown={e => {
+                              onChange={(e) =>
+                                setCommentInputs((prev) => ({
+                                  ...prev,
+                                  [post.id]: e.target.value,
+                                }))
+                              }
+                              onKeyDown={(e) => {
                                 if (e.key === 'Enter') handleComment(post.id);
                               }}
                             />
                             <button
+                              type="button"
                               className={styles.commentSendBtn}
                               onClick={() => handleComment(post.id)}
-                              disabled={!(commentInputs[post.id]?.trim()) || submittingCommentPostId === post.id}
+                              aria-label={t.social.comment}
+                              disabled={
+                                isDemoActive ||
+                                !commentInputs[post.id]?.trim() ||
+                                submittingCommentPostId === post.id
+                              }
                             >
                               <Send size={12} />
                             </button>
@@ -586,10 +1213,16 @@ export default function SocialPage() {
                 );
               })
             )}
-            {hasMore && feedPosts.length > 0 && (
+            {hasMore && posts.length > 0 && (
               <div style={{ display: 'flex', justifyContent: 'center', padding: '1.5rem 0' }}>
-                <button className={styles.actionBtn} style={{ padding: '8px 24px', fontSize: '13px' }} onClick={() => loadMore()}>
-                  {t.social.loadMore}
+                <button
+                  type="button"
+                  className={styles.actionBtn}
+                  style={{ padding: '8px 24px', fontSize: '13px' }}
+                  disabled={isLoadingMore}
+                  onClick={handleLoadMore}
+                >
+                  {isLoadingMore ? t.common.loading : t.social.loadMore}
                 </button>
               </div>
             )}
@@ -597,8 +1230,18 @@ export default function SocialPage() {
         </main>
 
         {/* ── Sidebar ── */}
-        <aside className={styles.sidebar}>
-          <div className={styles.sidebarCard}>
+        <aside
+          className={`${styles.sidebar} ${
+            mobileSection === 'leaderboard' || mobileSection === 'discover'
+              ? styles.sidebarMobileVisible
+              : ''
+          }`}
+        >
+          <div
+            className={`${styles.sidebarCard} ${
+              mobileSection === 'discover' ? styles.hideOnMobileTab : ''
+            }`}
+          >
             <h3 className={styles.sidebarTitle}>
               <Flame size={16} style={{ color: 'var(--accent-gold)' }} />
               {t.social.grindersLeaderboard}
@@ -607,49 +1250,113 @@ export default function SocialPage() {
               {leaderboard.length === 0 ? (
                 <div className={styles.sidebarEmpty}>{t.social.noRankingsYet}</div>
               ) : (
-                leaderboard.slice(0, 5).map((entry, i) => (
-                  <div
-                    key={entry.id}
-                    className={styles.trendingItem}
-                    style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px', cursor: 'pointer' }}
-                    onClick={() => handleViewProfile(entry.id)}
-                  >
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 }}>
-                      <span style={{
-                        width: '20px', fontSize: '12px', fontFamily: 'var(--font-mono)', fontWeight: 800,
-                        color: i === 0 ? 'var(--accent-gold)' : i === 1 ? 'var(--accent-blue)' : 'var(--text-muted)'
-                      }}>
-                        #{i + 1}
-                      </span>
-                      <Avatar name={entry.name} src={entry.avatar} size="sm" />
-                      <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
-                        <span style={{ fontSize: '13px', fontWeight: 600, color: 'var(--text-primary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                          {entry.name} {entry.id === profile?.id && <small style={{ color: 'var(--accent-blue)' }}>{t.social.youBadge}</small>}
+                leaderboard.slice(0, 10).map((entry, i) => {
+                  const entryCurrency = entry.currency || currency;
+                  return (
+                    <button
+                      type="button"
+                      key={entry.id}
+                      className={styles.trendingItem}
+                      onClick={() => handleViewProfile(entry.id)}
+                    >
+                      <div
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: '10px',
+                          minWidth: 0,
+                          textAlign: 'left',
+                        }}
+                      >
+                        <span
+                          style={{
+                            width: '22px',
+                            fontSize: '12px',
+                            fontFamily: 'var(--font-mono)',
+                            fontWeight: 800,
+                            color:
+                              i === 0
+                                ? 'var(--accent-gold)'
+                                : i === 1
+                                  ? 'var(--accent-blue)'
+                                  : 'var(--text-muted)',
+                          }}
+                        >
+                          #{i + 1}
                         </span>
-                        <span style={{ fontSize: '11px', fontFamily: 'var(--font-mono)', color: 'var(--text-muted)' }}>
-                          {entry.mttsLogged} {t.social.mttsLabel} · {entry.sessionsLogged} {t.social.sessionsLabel}
-                        </span>
+                        <Avatar name={entry.name} src={entry.avatar} size="sm" />
+                        <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
+                          <span
+                            style={{
+                              fontSize: '13px',
+                              fontWeight: 600,
+                              color: 'var(--text-primary)',
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              whiteSpace: 'nowrap',
+                            }}
+                          >
+                            {entry.name}{' '}
+                            {entry.id === profile?.id && (
+                              <small style={{ color: 'var(--accent-blue)' }}>
+                                {t.social.youBadge}
+                              </small>
+                            )}
+                          </span>
+                          <span
+                            style={{
+                              fontSize: '11px',
+                              fontFamily: 'var(--font-mono)',
+                              color: 'var(--text-muted)',
+                            }}
+                          >
+                            {entry.mttsLogged} {t.social.mttsLabel} · {entry.sessionsLogged}{' '}
+                            {t.social.sessionsLabel}
+                            {entry.roi !== null && entry.roi !== undefined
+                              ? ` · ${formatPercent(entry.roi)} ROI`
+                              : ''}
+                          </span>
+                        </div>
                       </div>
-                    </div>
-                    {entry.netProfit !== null ? (
-                      <span style={{
-                        fontSize: '12px', fontFamily: 'var(--font-mono)', fontWeight: 700,
-                        color: entry.netProfit >= 0 ? 'var(--accent-green)' : 'var(--accent-red)'
-                      }}>
-                        {formatCurrency(entry.netProfit, currency, true)}
-                      </span>
-                    ) : (
-                      <span style={{ fontSize: '11px', color: 'var(--text-muted)', display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
-                        <Lock size={10} /> {t.social.privateProfit}
-                      </span>
-                    )}
-                  </div>
-                ))
+                      {entry.netProfit !== null ? (
+                        <span
+                          style={{
+                            fontSize: '12px',
+                            fontFamily: 'var(--font-mono)',
+                            fontWeight: 700,
+                            flexShrink: 0,
+                            color:
+                              entry.netProfit >= 0 ? 'var(--accent-green)' : 'var(--accent-red)',
+                          }}
+                        >
+                          {formatCurrency(entry.netProfit, entryCurrency, true)}
+                        </span>
+                      ) : (
+                        <span
+                          style={{
+                            fontSize: '11px',
+                            color: 'var(--text-muted)',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '3px',
+                            flexShrink: 0,
+                          }}
+                        >
+                          <Lock size={10} /> {t.social.privateProfit}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })
               )}
             </div>
           </div>
 
-          <div className={styles.sidebarCard}>
+          <div
+            className={`${styles.sidebarCard} ${
+              mobileSection === 'leaderboard' ? styles.hideOnMobileTab : ''
+            }`}
+          >
             <h3 className={styles.sidebarTitle}>
               <Users size={16} className="text-purple" />
               {t.social.suggestedPlayers}
@@ -658,16 +1365,32 @@ export default function SocialPage() {
               <div className={styles.sidebarEmpty}>{t.social.noNewPlayers}</div>
             ) : (
               <div className={styles.suggestedList}>
-                {suggestedPlayers.map(p => (
+                {suggestedPlayers.map((p) => (
                   <div key={p.id} className={styles.suggestedItem}>
-                    <div style={{ cursor: 'pointer' }} onClick={() => handleViewProfile(p.id)}>
+                    <button
+                      type="button"
+                      className={styles.authorAvatarWrap}
+                      onClick={() => handleViewProfile(p.id)}
+                      aria-label={p.displayName}
+                    >
                       <Avatar name={p.displayName} src={p.avatar} size="md" />
-                    </div>
+                    </button>
                     <div className={styles.suggestedInfo}>
-                      <span className={styles.suggestedName} style={{ cursor: 'pointer' }} onClick={() => handleViewProfile(p.id)}>{p.displayName}</span>
-                      <span className={styles.suggestedUsername} style={{ cursor: 'pointer' }} onClick={() => handleViewProfile(p.id)}>@{p.username}</span>
+                      <button
+                        type="button"
+                        className={styles.suggestedName}
+                        onClick={() => handleViewProfile(p.id)}
+                      >
+                        {p.displayName}
+                      </button>
+                      <span className={styles.suggestedUsername}>@{p.username}</span>
                     </div>
-                    <button className={styles.followBtn} onClick={() => follow(p.id)}>
+                    <button
+                      type="button"
+                      disabled={pendingFollowId === p.id}
+                      className={styles.followBtn}
+                      onClick={() => handleFollowUser(p.id)}
+                    >
                       {t.profile.follow}
                     </button>
                   </div>
@@ -678,39 +1401,7 @@ export default function SocialPage() {
         </aside>
       </div>
 
-      {/* ── Session Picker Modal ── */}
-      {showSessionPicker && (
-        <div className={styles.modalOverlay} onClick={() => setShowSessionPicker(false)}>
-          <div className={styles.modal} onClick={e => e.stopPropagation()}>
-            <div className={styles.modalHeader}>
-              <h2>{t.social.selectSessionModal}</h2>
-              <button className={styles.modalClose} onClick={() => setShowSessionPicker(false)}>
-                <X size={20} />
-              </button>
-            </div>
-            <div className={styles.sessionListPicker}>
-              {mySessions.length === 0 ? (
-                <p className={styles.sidebarEmpty}>{t.social.noSessionsToShare}</p>
-              ) : (
-                [...mySessions].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()).slice(0, 10).map(s => {
-                  const prof = getSessionProfit(s);
-                  return (
-                    <div key={s.id} className={styles.sessionPickerItem} onClick={() => { setAttachedSession(s); setShowSessionPicker(false); }}>
-                      <div className={styles.sessionPickerLeft}>
-                        <span className={styles.sessionPickerDate}>{formatDate(s.date, locale)}</span>
-                        <span className={styles.sessionPickerMeta}>{s.eventCount} {t.profile.mttsUnit} · {s.platforms.map(p => platformLabels[p as keyof typeof platformLabels] || p).join(', ')}</span>
-                      </div>
-                      <span className={`${styles.sessionPickerRight} ${prof >= 0 ? styles.profitPos : styles.profitNeg}`}>
-                        {formatCurrency(prof, currency, true)}
-                      </span>
-                    </div>
-                  );
-                })
-              )}
-            </div>
-          </div>
-        </div>
-      )}
+      {sessionPickerModalNode}
 
       {selectedProfile && (
         <PublicProfileModal

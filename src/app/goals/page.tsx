@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useMemo, useEffect, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Target,
   CheckCircle2,
@@ -24,17 +25,30 @@ import {
   Pause,
   Play,
   AlertCircle,
+  Check,
 } from 'lucide-react';
 import { useGoalsStore, ACHIEVEMENT_DEFINITIONS } from '@/stores/goals-store';
 import { useSessionStore } from '@/stores/session-store';
 import { useBankrollStore } from '@/stores/bankroll-store';
 import { useSettingsStore } from '@/stores/settings-store';
+import { useProfileStore } from '@/stores/profile-store';
 import { Tooltip as UITooltip } from '@/components/ui/Tooltip';
 import { useToast } from '@/components/ui/Toast';
 import { useI18n } from '@/i18n';
-import { formatDate, formatCurrency, dateInputToIso, isoToDateInput } from '@/lib/utils';
+import {
+  formatDate,
+  formatCurrency,
+  formatNumber,
+  dateInputToIso,
+  isoToDateInput,
+  getCalendarDaysRemaining,
+} from '@/lib/utils';
 import type { Goal, GoalType } from '@/types';
 import styles from './page.module.css';
+
+function getDefaultDeadlineInput(): string {
+  return isoToDateInput(new Date(Date.now() + 30 * 86400000).toISOString());
+}
 
 interface GoalTemplateItem {
   id: string;
@@ -57,6 +71,7 @@ export default function GoalsPage() {
   const checkAchievements = useGoalsStore((s) => s.checkAchievements);
   const evaluateActiveGoals = useGoalsStore((s) => s.evaluateActiveGoals);
 
+  const profile = useProfileStore((s) => s.profile);
   const sessions = useSessionStore((s) => s.sessions);
   const getStats = useSessionStore((s) => s.getStats);
   const accounts = useBankrollStore((s) => s.accounts);
@@ -71,7 +86,11 @@ export default function GoalsPage() {
 
   const [showModal, setShowModal] = useState(false);
   const [editingGoalId, setEditingGoalId] = useState<string | null>(null);
+  const [resumeOnEditSave, setResumeOnEditSave] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [updatingGoalId, setUpdatingGoalId] = useState<string | null>(null);
+  const [customDrafts, setCustomDrafts] = useState<Record<string, string>>({});
   const [form, setForm] = useState({
     title: '',
     description: '',
@@ -98,9 +117,9 @@ export default function GoalsPage() {
   const failedGoals = useMemo(() => goals.filter((g) => g.status === 'failed'), [goals]);
 
   useEffect(() => {
-    checkAchievements(stats, playableBankroll);
+    checkAchievements(stats).catch(console.error);
     evaluateActiveGoals(sessions).catch(console.error);
-  }, [sessions.length, playableBankroll]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [sessions, stats, playableBankroll, checkAchievements, evaluateActiveGoals]);
 
   const goalTemplates: GoalTemplateItem[] = useMemo(
     () => [
@@ -173,27 +192,27 @@ export default function GoalsPage() {
   );
 
   const unlockedAchievements = useMemo(() => {
-    return achievements
-      .filter((a) => a.unlockedAt)
-      .map((a) => {
-        const def = ACHIEVEMENT_DEFINITIONS.find((d) => d.id === a.id);
-        if (!def) return null;
-        const loc = t.goals.achievementList[def.id as keyof typeof t.goals.achievementList];
-        return {
-          ...def,
-          unlockedAt: a.unlockedAt,
-          title: loc?.name || def.name,
-          description: loc?.description || def.description,
-        };
-      })
-      .filter(Boolean) as ((typeof ACHIEVEMENT_DEFINITIONS)[0] & {
-      unlockedAt: string;
-      title: string;
-    })[];
-  }, [achievements, t]);
+    const unlockedIds = new Set<string>([
+      ...(profile?.achievements || []),
+      ...achievements.filter((a) => a.unlockedAt).map((a) => a.id),
+    ]);
+    return ACHIEVEMENT_DEFINITIONS.filter((d) => unlockedIds.has(d.id)).map((def) => {
+      const loc = t.goals.achievementList[def.id as keyof typeof t.goals.achievementList];
+      const realUnlockedAt = profile?.achievementDates?.[def.id];
+      return {
+        ...def,
+        unlockedAt: realUnlockedAt,
+        title: loc?.name || def.name,
+        description: loc?.description || def.description,
+      };
+    });
+  }, [achievements, profile?.achievements, profile?.achievementDates, t]);
 
   const lockedAchievements = useMemo(() => {
-    const unlockedIds = new Set(achievements.filter((a) => a.unlockedAt).map((a) => a.id));
+    const unlockedIds = new Set<string>([
+      ...(profile?.achievements || []),
+      ...achievements.filter((a) => a.unlockedAt).map((a) => a.id),
+    ]);
     return ACHIEVEMENT_DEFINITIONS.filter((d) => !unlockedIds.has(d.id)).map((d) => {
       const loc = t.goals.achievementList[d.id as keyof typeof t.goals.achievementList];
       return {
@@ -202,27 +221,44 @@ export default function GoalsPage() {
         description: loc?.description || d.description,
       };
     });
-  }, [achievements, t]);
+  }, [achievements, profile?.achievements, t]);
 
   useEffect(() => {
+    if (!showModal) return;
     const handleEsc = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !isSubmitting) {
         setShowModal(false);
         setEditingGoalId(null);
+        setResumeOnEditSave(false);
       }
     };
-    if (showModal) window.addEventListener('keydown', handleEsc);
-    return () => window.removeEventListener('keydown', handleEsc);
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    window.addEventListener('keydown', handleEsc);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', handleEsc);
+    };
   }, [showModal, isSubmitting]);
+
+  const todayInputStr = useMemo(() => isoToDateInput(new Date().toISOString()), []);
 
   const openCreateModal = () => {
     setEditingGoalId(null);
-    setForm({ title: '', description: '', type: 'volume', targetValue: '', deadline: '' });
+    setResumeOnEditSave(false);
+    setForm({
+      title: '',
+      description: '',
+      type: 'volume',
+      targetValue: '',
+      deadline: getDefaultDeadlineInput(),
+    });
     setShowModal(true);
   };
 
   const openEditModal = (goal: Goal) => {
     setEditingGoalId(goal.id);
+    setResumeOnEditSave(false);
     setForm({
       title: goal.title,
       description: goal.description || '',
@@ -233,52 +269,76 @@ export default function GoalsPage() {
     setShowModal(true);
   };
 
-  const handleSaveGoal = useCallback(async (
-    e?: React.FormEvent,
-    template?: GoalTemplateItem
-  ) => {
-    if (e) e.preventDefault();
-    if (isSubmitting) return;
+  const applyTemplateToForm = (template: GoalTemplateItem) => {
+    setForm({
+      title: template.title,
+      description: template.description,
+      type: template.type,
+      targetValue: String(template.targetValue),
+      deadline: form.deadline || getDefaultDeadlineInput(),
+    });
+  };
 
-    setIsSubmitting(true);
+  const handleSaveGoal = useCallback(
+    async (e?: React.FormEvent) => {
+      if (e) e.preventDefault();
+      if (isSubmitting) return;
 
-    try {
-      if (template) {
-        const thirtyDaysFromNow = new Date(Date.now() + 30 * 86400000).toISOString();
-        await addGoal({
-          title: template.title,
-          description: template.description,
-          type: template.type,
-          targetValue: template.targetValue,
-          currentValue: 0,
-          deadline: thirtyDaysFromNow,
-          status: 'active',
-        });
-        toast.success(t.goals.goalSavedToast);
-      } else {
-        const parsedTarget = parseFloat(form.targetValue);
-        if (isNaN(parsedTarget) || parsedTarget <= 0) {
-          toast.error(t.goals.targetPositiveErr);
-          setIsSubmitting(false);
-          return;
-        }
+      const cleanTitle = form.title.trim();
+      if (!cleanTitle) {
+        toast.error(t.common.error);
+        return;
+      }
 
-        const deadlineIso = form.deadline
-          ? dateInputToIso(form.deadline)
-          : new Date(Date.now() + 30 * 86400000).toISOString();
+      const parsedTarget = parseFloat(form.targetValue);
+      if (!Number.isFinite(parsedTarget) || parsedTarget <= 0) {
+        toast.error(t.goals.targetPositiveErr);
+        return;
+      }
 
+      if (parsedTarget >= 1e12) {
+        toast.error(t.goals.targetMaxError);
+        return;
+      }
+
+      if (form.type === 'bankroll' && parsedTarget <= playableBankroll) {
+        toast.error(t.goals.targetAlreadyMet);
+        return;
+      }
+
+      const deadlineIso = form.deadline
+        ? dateInputToIso(form.deadline)
+        : dateInputToIso(getDefaultDeadlineInput());
+
+      if ((!editingGoalId || resumeOnEditSave) && getCalendarDaysRemaining(deadlineIso) < 0) {
+        toast.error(t.goals.expiredOn);
+        return;
+      }
+
+      setIsSubmitting(true);
+      try {
         if (editingGoalId) {
+          const prevGoal = goals.find((g) => g.id === editingGoalId);
+          const typeChanged = Boolean(prevGoal && prevGoal.type !== form.type);
           await updateGoal(editingGoalId, {
-            title: form.title.trim(),
+            title: cleanTitle,
             description: form.description.trim(),
             type: form.type,
             targetValue: parsedTarget,
             deadline: deadlineIso,
+            ...(resumeOnEditSave ? { status: 'active' as const } : {}),
           });
+          if (typeChanged) {
+            setCustomDrafts((prev) => {
+              const next = { ...prev };
+              delete next[editingGoalId];
+              return next;
+            });
+          }
           toast.success(t.goals.goalUpdatedToast);
         } else {
           await addGoal({
-            title: form.title.trim(),
+            title: cleanTitle,
             description: form.description.trim(),
             type: form.type,
             targetValue: parsedTarget,
@@ -288,19 +348,70 @@ export default function GoalsPage() {
           });
           toast.success(t.goals.goalSavedToast);
         }
-      }
 
-      setShowModal(false);
-      setEditingGoalId(null);
-      setForm({ title: '', description: '', type: 'volume', targetValue: '', deadline: '' });
-    } catch {
-      toast.error(t.common.error);
-    } finally {
-      setIsSubmitting(false);
-    }
-  }, [isSubmitting, addGoal, updateGoal, form, editingGoalId, toast, t.goals, t.common.error]);
+        setShowModal(false);
+        setEditingGoalId(null);
+        setResumeOnEditSave(false);
+        setForm({ title: '', description: '', type: 'volume', targetValue: '', deadline: '' });
+      } catch {
+        toast.error(t.common.error);
+      } finally {
+        setIsSubmitting(false);
+      }
+    },
+    [
+      isSubmitting,
+      form,
+      playableBankroll,
+      editingGoalId,
+      resumeOnEditSave,
+      goals,
+      updateGoal,
+      addGoal,
+      toast,
+      t.goals,
+      t.common.error,
+    ]
+  );
+
+  const handleCustomProgressUpdate = useCallback(
+    async (goalId: string, nextValue: number) => {
+      if (updatingGoalId === goalId) return;
+      const safeVal = Math.max(0, Math.round(nextValue * 100) / 100);
+      setUpdatingGoalId(goalId);
+      try {
+        await updateProgress(goalId, safeVal);
+        setCustomDrafts((prev) => ({ ...prev, [goalId]: String(safeVal) }));
+      } catch {
+        const persistedGoal = useGoalsStore.getState().goals.find((g) => g.id === goalId);
+        setCustomDrafts((prev) => ({
+          ...prev,
+          [goalId]: String(persistedGoal?.currentValue ?? 0),
+        }));
+        toast.error(t.common.error);
+      } finally {
+        setUpdatingGoalId(null);
+      }
+    },
+    [updatingGoalId, updateProgress, toast, t.common.error]
+  );
 
   const handleTogglePause = async (goal: Goal) => {
+    if (goal.status === 'paused' && goal.deadline && getCalendarDaysRemaining(goal.deadline) < 0) {
+      setEditingGoalId(goal.id);
+      setResumeOnEditSave(true);
+      setForm({
+        title: goal.title,
+        description: goal.description || '',
+        type: goal.type,
+        targetValue: goal.targetValue.toString(),
+        deadline: getDefaultDeadlineInput(),
+      });
+      setShowModal(true);
+      toast.info(t.goals.expiredPaused);
+      return;
+    }
+
     try {
       const nextStatus = goal.status === 'paused' ? 'active' : 'paused';
       await updateGoal(goal.id, { status: nextStatus });
@@ -313,6 +424,7 @@ export default function GoalsPage() {
   const handleDeleteGoal = async (id: string) => {
     try {
       await deleteGoal(id);
+      setConfirmDeleteId(null);
       toast.info(t.goals.goalDeletedToast);
     } catch {
       toast.error(t.common.error);
@@ -330,6 +442,23 @@ export default function GoalsPage() {
     Shield: <Shield size={24} />,
   };
 
+  const getLocalizedUnit = (unit: string) => {
+    switch (unit) {
+      case 'hrs':
+        return t.goals.unitHrs;
+      case 'streak':
+        return t.goals.unitStreak;
+      case 'MTTs @ 25%+ ROI':
+        return t.goals.unitRoiKing;
+      case 'win':
+        return t.goals.unitWin;
+      case 'MTTs':
+        return t.goals.unitMtts;
+      default:
+        return unit;
+    }
+  };
+
   const renderGoalProgressText = (goal: Goal) => {
     if (goal.type === 'time') return `${goal.currentValue.toFixed(1)} / ${goal.targetValue} h`;
     if (goal.type === 'profit' || goal.type === 'bankroll') {
@@ -339,23 +468,81 @@ export default function GoalsPage() {
       )}`;
     }
     if (goal.type === 'roi') return `${goal.currentValue.toFixed(1)}% / ${goal.targetValue}%`;
-    return `${Math.round(goal.currentValue)} / ${goal.targetValue}`;
+    if (goal.type === 'volume') {
+      return `${formatNumber(Math.round(goal.currentValue), 0, locale)} / ${formatNumber(
+        goal.targetValue,
+        0,
+        locale
+      )} ${t.goals.unitMtts}`;
+    }
+    return `${formatNumber(Math.round(goal.currentValue), 0, locale)} / ${formatNumber(
+      goal.targetValue,
+      0,
+      locale
+    )}`;
+  };
+
+  const renderDeadlineText = (daysLeft: number) => {
+    if (daysLeft < 0) return t.goals.expiredPaused;
+    if (daysLeft === 0) return t.goals.dueToday;
+    if (daysLeft === 1) return t.goals.daysRemainingSingular;
+    return formatMessage('goals.daysRemaining', { days: daysLeft });
+  };
+
+  const renderDeleteControls = (goalId: string) => {
+    if (confirmDeleteId === goalId) {
+      return (
+        <div style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+          <button
+            type="button"
+            className={styles.deleteGoalBtn}
+            onClick={() => handleDeleteGoal(goalId)}
+            title={t.goals.confirmDelete}
+            aria-label={t.common.confirm}
+            style={{ color: 'var(--accent-red)', borderColor: 'rgba(239, 68, 68, 0.4)' }}
+          >
+            <Check size={14} />
+          </button>
+          <button
+            type="button"
+            className={styles.actionGoalBtn}
+            onClick={() => setConfirmDeleteId(null)}
+            title={t.common.cancel}
+            aria-label={t.common.cancel}
+          >
+            <X size={14} />
+          </button>
+        </div>
+      );
+    }
+    return (
+      <button
+        type="button"
+        className={styles.deleteGoalBtn}
+        onClick={() => setConfirmDeleteId(goalId)}
+        title={t.common.delete}
+        aria-label={t.common.delete}
+      >
+        <X size={16} />
+      </button>
+    );
   };
 
   const renderGoalCard = (goal: Goal, i: number) => {
-    const progress = Math.min(100, Math.max(0, (goal.currentValue / goal.targetValue) * 100));
-    const todayMidnight = new Date().setHours(0, 0, 0, 0);
-    const daysLeft = goal.deadline
-      ? Math.max(0, Math.ceil((new Date(goal.deadline).getTime() - todayMidnight) / 86400000))
-      : null;
+    const progress =
+      goal.targetValue > 0
+        ? Math.min(100, Math.max(0, (goal.currentValue / goal.targetValue) * 100))
+        : 0;
+    const daysLeft = goal.deadline ? getCalendarDaysRemaining(goal.deadline) : null;
+    const isBusy = updatingGoalId === goal.id;
+    const draftValue = customDrafts[goal.id] ?? String(goal.currentValue);
 
     return (
       <div
         key={goal.id}
-        className={styles.goalCard}
+        className={`${styles.goalCard} ${goal.status === 'paused' ? styles.pausedCard : ''}`}
         style={{
-          animationDelay: `${i * 50}ms`,
-          opacity: goal.status === 'paused' ? 0.75 : 1,
+          animationDelay: `${Math.min(i, 10) * 40}ms`,
         }}
       >
         <div className={styles.goalHeader}>
@@ -374,28 +561,23 @@ export default function GoalsPage() {
           <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
             <button
               type="button"
-              className={styles.deleteGoalBtn}
+              className={styles.actionGoalBtn}
               onClick={() => handleTogglePause(goal)}
               title={goal.status === 'paused' ? t.goals.resumeBtn : t.goals.pauseBtn}
+              aria-label={goal.status === 'paused' ? t.goals.resumeBtn : t.goals.pauseBtn}
             >
               {goal.status === 'paused' ? <Play size={14} /> : <Pause size={14} />}
             </button>
             <button
               type="button"
-              className={styles.deleteGoalBtn}
+              className={styles.actionGoalBtn}
               onClick={() => openEditModal(goal)}
               title={t.goals.editGoal}
+              aria-label={t.goals.editGoal}
             >
               <Edit3 size={14} />
             </button>
-            <button
-              type="button"
-              className={styles.deleteGoalBtn}
-              onClick={() => handleDeleteGoal(goal.id)}
-              title={t.common.delete}
-            >
-              <X size={16} />
-            </button>
+            {renderDeleteControls(goal.id)}
           </div>
         </div>
 
@@ -410,43 +592,90 @@ export default function GoalsPage() {
         </div>
 
         {goal.type === 'custom' && goal.status === 'active' && (
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '10px' }}>
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: '8px',
+              marginTop: '10px',
+              flexWrap: 'wrap',
+            }}
+          >
             <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>
               {t.goals.logProgress}
             </span>
             <button
               type="button"
+              disabled={isBusy || goal.currentValue <= 0}
+              aria-label="-1"
               style={{
                 background: 'rgba(255,255,255,0.08)',
                 border: 'none',
                 color: '#fff',
                 borderRadius: '4px',
-                width: '24px',
-                height: '24px',
+                width: '26px',
+                height: '26px',
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center',
                 cursor: 'pointer',
               }}
-              onClick={() => updateProgress(goal.id, Math.max(0, goal.currentValue - 1))}
+              onClick={() => handleCustomProgressUpdate(goal.id, Math.max(0, goal.currentValue - 1))}
             >
               <Minus size={14} />
             </button>
+            <input
+              type="number"
+              min="0"
+              step="1"
+              disabled={isBusy}
+              value={draftValue}
+              onChange={(e) =>
+                setCustomDrafts((prev) => ({ ...prev, [goal.id]: e.target.value }))
+              }
+              onBlur={() => {
+                const parsed = parseFloat(draftValue);
+                if (Number.isFinite(parsed) && parsed >= 0 && parsed !== goal.currentValue) {
+                  void handleCustomProgressUpdate(goal.id, parsed);
+                } else {
+                  setCustomDrafts((prev) => ({
+                    ...prev,
+                    [goal.id]: String(goal.currentValue),
+                  }));
+                }
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.currentTarget.blur();
+                }
+              }}
+              aria-label={t.goals.logProgress}
+              style={{
+                width: '72px',
+                height: '26px',
+                padding: '2px 8px',
+                fontSize: '12px',
+                fontFamily: 'var(--font-mono)',
+                textAlign: 'center',
+              }}
+            />
             <button
               type="button"
+              disabled={isBusy}
+              aria-label="+1"
               style={{
                 background: 'rgba(255,255,255,0.08)',
                 border: 'none',
                 color: '#fff',
                 borderRadius: '4px',
-                width: '24px',
-                height: '24px',
+                width: '26px',
+                height: '26px',
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center',
                 cursor: 'pointer',
               }}
-              onClick={() => updateProgress(goal.id, goal.currentValue + 1)}
+              onClick={() => handleCustomProgressUpdate(goal.id, goal.currentValue + 1)}
             >
               <Plus size={14} />
             </button>
@@ -455,13 +684,20 @@ export default function GoalsPage() {
 
         {daysLeft !== null && (
           <div className={styles.goalFooter}>
-            <div className={styles.goalDeadline}>
+            <div
+              className={styles.goalDeadline}
+              style={
+                daysLeft < 0
+                  ? {
+                      color: 'var(--accent-red)',
+                      background: 'rgba(255, 59, 92, 0.1)',
+                      borderColor: 'rgba(255, 59, 92, 0.25)',
+                    }
+                  : undefined
+              }
+            >
               <Calendar size={14} />
-              <span>
-                {daysLeft === 0
-                  ? t.goals.dueToday
-                  : formatMessage('goals.daysRemaining', { days: daysLeft })}
-              </span>
+              <span>{renderDeadlineText(daysLeft)}</span>
             </div>
           </div>
         )}
@@ -469,11 +705,165 @@ export default function GoalsPage() {
     );
   };
 
+  const modalNode =
+    showModal && typeof document !== 'undefined'
+      ? createPortal(
+          <div
+            className={styles.modalOverlay}
+            onClick={() => {
+              if (!isSubmitting) {
+                setShowModal(false);
+                setEditingGoalId(null);
+                setResumeOnEditSave(false);
+              }
+            }}
+            role="dialog"
+            aria-modal="true"
+            aria-label={editingGoalId ? t.goals.editGoal : t.goals.createGoal}
+          >
+            <div className={styles.modal} onClick={(e) => e.stopPropagation()}>
+              <div className={styles.modalHeader}>
+                <h2>{editingGoalId ? t.goals.editGoal : t.goals.createGoal}</h2>
+                <button
+                  type="button"
+                  disabled={isSubmitting}
+                  aria-label={t.common.closeModal}
+                  onClick={() => {
+                    setShowModal(false);
+                    setEditingGoalId(null);
+                    setResumeOnEditSave(false);
+                  }}
+                >
+                  <X size={20} />
+                </button>
+              </div>
+
+              <div className={styles.modalContent}>
+                {!editingGoalId && (
+                  <>
+                    <div className={styles.templatesSection}>
+                      <span className={styles.templatesTitle}>
+                        <Zap size={16} /> {t.goals.templatesTitle}
+                      </span>
+                      <div className={styles.templatesGrid}>
+                        {goalTemplates.map((template) => (
+                          <button
+                            type="button"
+                            key={template.id}
+                            className={styles.templateCard}
+                            onClick={() => applyTemplateToForm(template)}
+                          >
+                            <div className={styles.templateIcon}>{template.icon}</div>
+                            <div className={styles.templateInfo}>
+                              <span className={styles.templateTitle}>{template.title}</span>
+                              <span className={styles.templateDesc}>{template.description}</span>
+                            </div>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className={styles.formDivider}>{t.goals.orCustomGoal}</div>
+                  </>
+                )}
+
+                <form id="goalForm" onSubmit={handleSaveGoal} className={styles.form}>
+                  <div className={styles.formGroup}>
+                    <label>{t.goals.goalTitle}</label>
+                    <input
+                      value={form.title}
+                      onChange={(e) => setForm({ ...form, title: e.target.value })}
+                      required
+                      maxLength={120}
+                      placeholder={t.goals.titlePlaceholder}
+                    />
+                  </div>
+                  <div className={styles.formGroup}>
+                    <label>{t.goals.descriptionLabel}</label>
+                    <textarea
+                      value={form.description}
+                      onChange={(e) => setForm({ ...form, description: e.target.value })}
+                      placeholder={t.goals.optionalDescPlaceholder}
+                      maxLength={500}
+                      rows={2}
+                    />
+                  </div>
+                  <div className={styles.formRow}>
+                    <div className={styles.formGroup}>
+                      <label>{t.goals.goalType}</label>
+                      <select
+                        value={form.type}
+                        onChange={(e) => setForm({ ...form, type: e.target.value as GoalType })}
+                      >
+                        {goalTypeOptions.map((o) => (
+                          <option key={o.value} value={o.value}>
+                            {o.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className={styles.formGroup}>
+                      <label>{t.goals.targetValue}</label>
+                      <input
+                        type="number"
+                        step="0.1"
+                        min="0.1"
+                        value={form.targetValue}
+                        onChange={(e) => setForm({ ...form, targetValue: e.target.value })}
+                        required
+                        placeholder="100"
+                      />
+                    </div>
+                  </div>
+                  <div className={styles.formGroup}>
+                    <label>{t.goals.deadline}</label>
+                    <input
+                      type="date"
+                      min={!editingGoalId || resumeOnEditSave ? todayInputStr : undefined}
+                      value={form.deadline}
+                      onChange={(e) => setForm({ ...form, deadline: e.target.value })}
+                    />
+                  </div>
+                </form>
+              </div>
+
+              <div className={styles.formActions}>
+                <button
+                  type="button"
+                  className={styles.cancelBtn}
+                  disabled={isSubmitting}
+                  onClick={() => {
+                    setShowModal(false);
+                    setEditingGoalId(null);
+                    setResumeOnEditSave(false);
+                  }}
+                >
+                  {t.common.cancel}
+                </button>
+                <button
+                  type="submit"
+                  form="goalForm"
+                  className={styles.submitBtn}
+                  disabled={isSubmitting}
+                >
+                  {isSubmitting
+                    ? t.common.loading
+                    : editingGoalId
+                      ? t.goals.updateGoalBtn
+                      : t.goals.createGoal}
+                </button>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )
+      : null;
+
   return (
     <div className={styles.pageContainer}>
       <div className="page-header">
         <h1 className="page-title">{t.goals.title}</h1>
-        <button className={styles.addBtn} onClick={openCreateModal}>
+        <button type="button" className={styles.addBtn} onClick={openCreateModal}>
           <Plus size={18} /> {t.goals.createGoal}
         </button>
       </div>
@@ -524,7 +914,7 @@ export default function GoalsPage() {
               <div
                 key={goal.id}
                 className={`${styles.goalCard} ${styles.completedCard}`}
-                style={{ animationDelay: `${i * 40}ms` }}
+                style={{ animationDelay: `${Math.min(i, 10) * 40}ms` }}
               >
                 <div className={styles.goalHeader}>
                   <CheckCircle2 size={24} className={styles.goalIconDone} />
@@ -537,14 +927,7 @@ export default function GoalsPage() {
                         : ''}
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    className={styles.deleteGoalBtn}
-                    onClick={() => handleDeleteGoal(goal.id)}
-                    title={t.common.delete}
-                  >
-                    <X size={16} />
-                  </button>
+                  {renderDeleteControls(goal.id)}
                 </div>
                 <div className={styles.progressContainer}>
                   <div className={styles.progressBar}>
@@ -572,7 +955,7 @@ export default function GoalsPage() {
                 key={goal.id}
                 className={styles.goalCard}
                 style={{
-                  animationDelay: `${i * 40}ms`,
+                  animationDelay: `${Math.min(i, 10) * 40}ms`,
                   borderColor: 'rgba(255, 59, 92, 0.35)',
                 }}
               >
@@ -590,20 +973,14 @@ export default function GoalsPage() {
                   <div style={{ display: 'flex', gap: '4px' }}>
                     <button
                       type="button"
-                      className={styles.deleteGoalBtn}
+                      className={styles.actionGoalBtn}
                       onClick={() => openEditModal(goal)}
                       title={t.goals.editGoal}
+                      aria-label={t.goals.editGoal}
                     >
                       <Edit3 size={14} />
                     </button>
-                    <button
-                      type="button"
-                      className={styles.deleteGoalBtn}
-                      onClick={() => handleDeleteGoal(goal.id)}
-                      title={t.common.delete}
-                    >
-                      <X size={16} />
-                    </button>
+                    {renderDeleteControls(goal.id)}
                   </div>
                 </div>
               </div>
@@ -626,7 +1003,7 @@ export default function GoalsPage() {
             <div
               key={ach.id}
               className={`${styles.achCard} ${styles.achUnlocked}`}
-              style={{ animationDelay: `${i * 40}ms` }}
+              style={{ animationDelay: `${Math.min(i, 10) * 40}ms` }}
             >
               <div className={styles.achIconWrap}>
                 {achievementIcons[ach.icon] || <Trophy size={24} />}
@@ -656,7 +1033,7 @@ export default function GoalsPage() {
           </h3>
           <div className={styles.achievementsGrid}>
             {lockedAchievements.map((def, i) => {
-              const rawCurrent = Math.max(0, def.getValue(stats, playableBankroll));
+              const rawCurrent = Math.max(0, def.getValue(stats));
               const pct = Math.min(100, Math.round((rawCurrent / def.target) * 100));
               const isCurrencyUnit = def.unit === 'profit' || def.unit === '€';
               const displayCurrent = isCurrencyUnit
@@ -666,13 +1043,13 @@ export default function GoalsPage() {
                   : `${Math.floor(rawCurrent)}`;
               const displayTarget = isCurrencyUnit
                 ? formatCurrency(def.target, currency)
-                : `${def.target} ${def.unit}`;
+                : `${def.target} ${getLocalizedUnit(def.unit)}`;
 
               return (
                 <div
                   key={def.id}
                   className={`${styles.achCard} ${styles.achLocked}`}
-                  style={{ animationDelay: `${i * 30}ms` }}
+                  style={{ animationDelay: `${Math.min(i, 10) * 30}ms` }}
                 >
                   <div className={styles.achIconWrapLocked}>
                     {achievementIcons[def.icon] || <Lock size={20} />}
@@ -721,144 +1098,7 @@ export default function GoalsPage() {
         </>
       )}
 
-      {/* Create / Edit Goal Modal */}
-      {showModal && (
-        <div
-          className={styles.modalOverlay}
-          onClick={() => {
-            if (!isSubmitting) {
-              setShowModal(false);
-              setEditingGoalId(null);
-            }
-          }}
-        >
-          <div className={styles.modal} onClick={(e) => e.stopPropagation()}>
-            <div className={styles.modalHeader}>
-              <h2>{editingGoalId ? t.goals.editGoal : t.goals.createGoal}</h2>
-              <button
-                disabled={isSubmitting}
-                onClick={() => {
-                  setShowModal(false);
-                  setEditingGoalId(null);
-                }}
-              >
-                <X size={20} />
-              </button>
-            </div>
-
-            <div className={styles.modalContent}>
-              {!editingGoalId && (
-                <>
-                  <div className={styles.templatesSection}>
-                    <span className={styles.templatesTitle}>
-                      <Zap size={16} /> {t.goals.templatesTitle}
-                    </span>
-                    <div className={styles.templatesGrid}>
-                      {goalTemplates.map((template) => (
-                        <div
-                          key={template.id}
-                          className={styles.templateCard}
-                          onClick={() => handleSaveGoal(undefined, template)}
-                        >
-                          <div className={styles.templateIcon}>{template.icon}</div>
-                          <div className={styles.templateInfo}>
-                            <span className={styles.templateTitle}>{template.title}</span>
-                            <span className={styles.templateDesc}>{template.description}</span>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-
-                  <div className={styles.formDivider}>{t.goals.orCustomGoal}</div>
-                </>
-              )}
-
-              <form id="goalForm" onSubmit={handleSaveGoal} className={styles.form}>
-                <div className={styles.formGroup}>
-                  <label>{t.goals.goalTitle}</label>
-                  <input
-                    value={form.title}
-                    onChange={(e) => setForm({ ...form, title: e.target.value })}
-                    required
-                    placeholder={t.goals.titlePlaceholder}
-                  />
-                </div>
-                <div className={styles.formGroup}>
-                  <label>{t.goals.descriptionLabel}</label>
-                  <textarea
-                    value={form.description}
-                    onChange={(e) => setForm({ ...form, description: e.target.value })}
-                    placeholder={t.goals.optionalDescPlaceholder}
-                    rows={2}
-                  />
-                </div>
-                <div className={styles.formRow}>
-                  <div className={styles.formGroup}>
-                    <label>{t.goals.goalType}</label>
-                    <select
-                      value={form.type}
-                      onChange={(e) => setForm({ ...form, type: e.target.value as GoalType })}
-                    >
-                      {goalTypeOptions.map((o) => (
-                        <option key={o.value} value={o.value}>
-                          {o.label}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div className={styles.formGroup}>
-                    <label>{t.goals.targetValue}</label>
-                    <input
-                      type="number"
-                      step="0.1"
-                      min="0.1"
-                      value={form.targetValue}
-                      onChange={(e) => setForm({ ...form, targetValue: e.target.value })}
-                      required
-                      placeholder="100"
-                    />
-                  </div>
-                </div>
-                <div className={styles.formGroup}>
-                  <label>{t.goals.deadline}</label>
-                  <input
-                    type="date"
-                    value={form.deadline}
-                    onChange={(e) => setForm({ ...form, deadline: e.target.value })}
-                  />
-                </div>
-              </form>
-            </div>
-
-            <div className={styles.formActions}>
-              <button
-                type="button"
-                className={styles.cancelBtn}
-                disabled={isSubmitting}
-                onClick={() => {
-                  setShowModal(false);
-                  setEditingGoalId(null);
-                }}
-              >
-                {t.common.cancel}
-              </button>
-              <button
-                type="submit"
-                form="goalForm"
-                className={styles.submitBtn}
-                disabled={isSubmitting}
-              >
-                {isSubmitting
-                  ? t.common.loading
-                  : editingGoalId
-                    ? t.goals.updateGoalBtn
-                    : t.goals.createGoal}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {modalNode}
     </div>
   );
 }

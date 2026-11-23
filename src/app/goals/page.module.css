@@ -8,23 +8,6 @@
   padding: var(--space-6) var(--space-6) var(--space-12);
 }
 
-.pageHeader {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: var(--space-4);
-}
-
-.pageTitle {
-  font-size: var(--text-3xl);
-  font-weight: var(--font-black);
-  background: linear-gradient(135deg, #fff 0%, #a0a5b0 100%);
-  -webkit-background-clip: text;
-  -webkit-text-fill-color: transparent;
-  margin: 0;
-  letter-spacing: -0.02em;
-}
-
 .addBtn {
   display: flex;
   align-items: center;
@@ -64,9 +47,8 @@
   padding: var(--space-5);
   position: relative;
   overflow: hidden;
-  animation: fadeInUp 0.4s cubic-bezier(0.16, 1, 0.3, 1) forwards;
-  opacity: 0;
-  transition: transform 0.3s ease, border-color 0.3s ease, box-shadow 0.3s ease;
+  animation: fadeInUp 0.4s cubic-bezier(0.16, 1, 0.3, 1);
+  transition: transform 0.3s ease, border-color 0.3s ease, box-shadow 0.3s ease, opacity 0.2s ease;
 }
 
 .goalCard::before {
@@ -89,8 +71,12 @@
   background: linear-gradient(90deg, transparent, var(--accent-purple), transparent);
 }
 
+.pausedCard {
+  opacity: 0.75;
+}
+
 .completedCard {
-  opacity: 0.8;
+  opacity: 0.82;
   filter: grayscale(0.2);
 }
 .completedCard::before {
@@ -130,7 +116,9 @@
 
 .goalTypeIcon[data-type="volume"] { background: rgba(245, 158, 11, 0.15); color: var(--accent-gold); box-shadow: 0 0 15px rgba(245, 158, 11, 0.2); }
 .goalTypeIcon[data-type="profit"] { background: rgba(16, 185, 129, 0.15); color: var(--accent-green); box-shadow: 0 0 15px rgba(16, 185, 129, 0.2); }
+.goalTypeIcon[data-type="bankroll"] { background: rgba(0, 229, 153, 0.15); color: var(--accent-green); box-shadow: 0 0 15px rgba(0, 229, 153, 0.2); }
 .goalTypeIcon[data-type="roi"] { background: rgba(59, 130, 246, 0.15); color: var(--accent-blue); box-shadow: 0 0 15px rgba(59, 130, 246, 0.2); }
+.goalTypeIcon[data-type="time"] { background: rgba(0, 210, 255, 0.15); color: var(--accent-blue-light); box-shadow: 0 0 15px rgba(0, 210, 255, 0.2); }
 .goalTypeIcon[data-type="custom"] { background: rgba(168, 85, 247, 0.15); color: var(--accent-purple); box-shadow: 0 0 15px rgba(168, 85, 247, 0.2); }
 
 .goalIconDone {
@@ -160,6 +148,7 @@
   line-height: 1.4;
 }
 
+.actionGoalBtn,
 .deleteGoalBtn {
   width: 32px;
   height: 32px;
@@ -175,8 +164,10 @@
   flex-shrink: 0;
 }
 
-.goalCard:hover .deleteGoalBtn {
-  opacity: 1;
+.actionGoalBtn:hover {
+  color: var(--accent-blue);
+  background: rgba(0, 210, 255, 0.12);
+  border-color: rgba(0, 210, 255, 0.25);
 }
 
 .deleteGoalBtn:hover {
@@ -209,7 +200,7 @@
 .goalPercent {
   font-size: var(--text-lg);
   color: var(--accent-blue);
-  font-weight: var(--font-black);
+  font-weight: var(--font-extrabold);
   font-family: var(--font-mono);
   text-shadow: 0 0 15px rgba(59, 130, 246, 0.5);
 }
@@ -238,6 +229,7 @@
   border-radius: var(--radius-full);
   background: linear-gradient(90deg, #10b981, #34d399);
   box-shadow: 0 0 12px rgba(16, 185, 129, 0.6);
+  position: relative;
 }
 
 .progressFill::after, .progressFillDone::after {
@@ -328,8 +320,7 @@
   padding: var(--space-5);
   gap: var(--space-3);
   transition: all 0.3s cubic-bezier(0.16, 1, 0.3, 1);
-  animation: fadeInUp 0.4s ease forwards;
-  opacity: 0;
+  animation: fadeInUp 0.4s ease;
   position: relative;
   overflow: hidden;
 }
@@ -357,14 +348,14 @@
 }
 
 .achLocked {
-  opacity: 0.5;
-  filter: grayscale(0.8);
+  opacity: 0.6;
+  filter: grayscale(0.7);
   background: rgba(15, 23, 42, 0.4);
 }
 
 .achLocked:hover {
-  opacity: 0.8;
-  filter: grayscale(0.4);
+  opacity: 0.85;
+  filter: grayscale(0.35);
 }
 
 .achIconWrap {
@@ -422,7 +413,7 @@
   inset: 0;
   background: rgba(0, 0, 0, 0.7);
   backdrop-filter: blur(8px);
-  z-index: var(--z-modal-backdrop);
+  z-index: var(--z-modal);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -522,6 +513,8 @@
   display: flex;
   align-items: center;
   gap: var(--space-3);
+  text-align: left;
+  width: 100%;
 }
 
 .templateCard:hover {
@@ -688,11 +681,6 @@
 @media (max-width: 768px) {
   .pageContainer {
     padding: var(--space-4) var(--space-4) var(--space-8);
-  }
-  .pageHeader {
-    flex-direction: column;
-    align-items: flex-start;
-    gap: var(--space-4);
   }
   .addBtn {
     width: 100%;

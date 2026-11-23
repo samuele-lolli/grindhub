@@ -1,7 +1,7 @@
 'use client';
 
 /* eslint-disable @next/next/no-img-element */
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import { getInitials, cn } from '@/lib/utils';
 import styles from './Avatar.module.css';
 
@@ -30,12 +30,16 @@ export function Avatar({
   size = 'md',
   showBorder = false,
 }: AvatarProps) {
-  const hue = useMemo(() => nameToHue(name), [name]);
-  const initials = useMemo(() => getInitials(name), [name]);
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  const safeName = name?.trim() || 'Grinder';
+  const hue = useMemo(() => nameToHue(safeName), [safeName]);
+  const initials = useMemo(() => getInitials(safeName), [safeName]);
 
   const gradientBg = {
     background: `linear-gradient(135deg, hsl(${hue}, 70%, 50%) 0%, hsl(${(hue + 40) % 360}, 70%, 60%) 100%)`,
   };
+
+  const validSrc = Boolean(src && src.trim() && failedSrc !== src);
 
   return (
     <div
@@ -44,14 +48,15 @@ export function Avatar({
         styles[`size_${size}`],
         showBorder && styles.bordered
       )}
-      title={name}
+      title={safeName}
     >
-      {src ? (
+      {validSrc ? (
         <img
           src={src}
-          alt={name}
+          alt={safeName}
           className={styles.image}
           loading="lazy"
+          onError={() => setFailedSrc(src || null)}
         />
       ) : (
         <div className={styles.fallback} style={gradientBg}>

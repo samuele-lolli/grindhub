@@ -2,16 +2,15 @@
 // GrindHub — Utility Functions & Poker Math
 // ============================================================
 
-import { format, formatDistanceToNow, parseISO, isValid } from 'date-fns';
+import { format, formatDistanceToNow, parseISO, isValid, subDays } from 'date-fns';
 import { it, enUS } from 'date-fns/locale';
 import type {
   Session,
   Currency,
   GameType,
   Platform,
-  TournamentStructure,
-  TournamentType,
   TimeFilter,
+  Locale,
   BankrollHealthStatus,
   BankrollAccount,
   BankrollTransaction,
@@ -25,7 +24,6 @@ import type {
  * Generates a globally unique identifier string (UUID v4).
  * Uses `crypto.randomUUID()` when available, falling back to a
  * Math.random()-based polyfill for older browsers.
- * @returns A UUID v4 string, e.g. `"550e8400-e29b-41d4-a716-446655440000"`.
  */
 export function generateId(): string {
   if (typeof crypto !== 'undefined' && crypto.randomUUID) {
@@ -49,50 +47,59 @@ const currencySymbols: Record<Currency, string> = {
   GBP: '£',
 };
 
+export interface FormatCurrencyOptions {
+  /** Optional UI locale (`'en'` or `'it'`). Defaults to `'en'`. */
+  locale?: Locale;
+  /**
+   * Controls decimal display:
+   * - `true`: always show 2 decimals
+   * - `false`: always round to whole units
+   * - `undefined` (default): show 2 decimals below 1,000, and for ≥ 1,000 show 2 decimals
+   *   only when fractional cents are non-zero (preventing Quick Sync / account rounding drift).
+   */
+  showDecimals?: boolean;
+}
+
 /**
  * Formats a numeric amount as a human-readable currency string.
- *
- * Amounts ≥ 1 000 are formatted with thousand separators and no decimals.
- * Amounts < 1 000 are formatted to two decimal places.
- *
- * @param amount   - The monetary value (may be negative).
- * @param currency - The ISO currency code. Defaults to `'EUR'`.
- * @param showSign - When `true`, positive values are prefixed with `+`.
- * @returns A formatted string such as `"+€1,250"` or `"-$42.50"`.
+ * Guards against non-finite inputs, rounds to cents before sign/threshold checks
+ * (avoiding `"-€0.00"` and `"€1000.00"`), and preserves cents on non-whole large balances.
  */
 export function formatCurrency(
   amount: number,
   currency: Currency = 'EUR',
   showSign = false,
+  options?: FormatCurrencyOptions,
 ): string {
-  const symbol = currencySymbols[currency];
-  const absAmount = Math.abs(amount);
-  const formatted =
-    absAmount >= 1000
-      ? absAmount.toLocaleString('en-US', {
-          minimumFractionDigits: 0,
-          maximumFractionDigits: 0,
-        })
-      : absAmount.toFixed(2);
+  const symbol = currencySymbols[currency] ?? '€';
+  if (!Number.isFinite(amount)) {
+    return `${symbol}0.00`;
+  }
 
-  const sign = amount > 0 ? (showSign ? '+' : '') : amount < 0 ? '-' : '';
+  const roundedCents = Math.round(amount * 100);
+  const normalized = roundedCents === 0 ? 0 : roundedCents / 100;
+  const absAmount = Math.abs(normalized);
+  const hasFraction = Math.abs(roundedCents) % 100 !== 0;
+
+  let fractionDigits: number;
+  if (options?.showDecimals === true) {
+    fractionDigits = 2;
+  } else if (options?.showDecimals === false) {
+    fractionDigits = 0;
+  } else if (absAmount >= 1000) {
+    fractionDigits = hasFraction ? 2 : 0;
+  } else {
+    fractionDigits = 2;
+  }
+
+  const numberLocale = options?.locale === 'it' ? 'it-IT' : 'en-US';
+  const formatted = absAmount.toLocaleString(numberLocale, {
+    minimumFractionDigits: fractionDigits,
+    maximumFractionDigits: fractionDigits,
+  });
+
+  const sign = normalized > 0 ? (showSign ? '+' : '') : normalized < 0 ? '-' : '';
   return `${sign}${symbol}${formatted}`;
-}
-
-/**
- * Formats a monetary amount in compact notation (K / M suffixes).
- * @param amount   - The monetary value (may be negative).
- * @param currency - The ISO currency code. Defaults to `'EUR'`.
- * @returns A compact string such as `"€12.5K"` or `"-$1.3M"`.
- */
-export function formatCompactCurrency(amount: number, currency: Currency = 'EUR'): string {
-  const symbol = currencySymbols[currency];
-  const abs = Math.abs(amount);
-  const sign = amount < 0 ? '-' : '';
-
-  if (abs >= 1_000_000) return `${sign}${symbol}${(abs / 1_000_000).toFixed(1)}M`;
-  if (abs >= 1_000) return `${sign}${symbol}${(abs / 1_000).toFixed(1)}K`;
-  return `${sign}${symbol}${abs.toFixed(0)}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -100,33 +107,23 @@ export function formatCompactCurrency(amount: number, currency: Currency = 'EUR'
 // ---------------------------------------------------------------------------
 
 /**
- * Generate a consistent avatar color from a string ID
- */
-export function getAvatarColor(id: string): string {
-  const colors = ['#3b82f6', '#8b5cf6', '#10b981', '#f59e0b', '#ef4444', '#ec4899', '#06b6d4'];
-  let hash = 0;
-  for (let i = 0; i < id.length; i++) hash = id.charCodeAt(i) + ((hash << 5) - hash);
-  return colors[Math.abs(hash) % colors.length];
-}
-
-/**
  * Formats a number as a percentage string with a leading sign.
- * @param value    - The percentage value.
- * @param decimals - Decimal places to display. Defaults to `1`.
- * @returns A string such as `"+12.3%"` or `"-4.0%"`.
  */
 export function formatPercent(value: number, decimals = 1): string {
-  return `${value > 0 ? '+' : ''}${value.toFixed(decimals)}%`;
+  if (!Number.isFinite(value)) return `${(0).toFixed(decimals)}%`;
+  const factor = Math.pow(10, decimals);
+  const rounded = Math.round(value * factor) / factor;
+  const normalized = Object.is(rounded, -0) || rounded === 0 ? 0 : rounded;
+  return `${normalized > 0 ? '+' : ''}${normalized.toFixed(decimals)}%`;
 }
 
 /**
  * Formats a number with locale-aware thousand separators.
- * @param value    - The numeric value.
- * @param decimals - Fixed decimal places. Defaults to `0`.
- * @returns A locale-formatted string, e.g. `"1,234"`.
  */
-export function formatNumber(value: number, decimals = 0): string {
-  return value.toLocaleString('en-US', {
+export function formatNumber(value: number, decimals = 0, locale: Locale = 'en'): string {
+  const safe = Number.isFinite(value) ? value : 0;
+  const numberLocale = locale === 'it' ? 'it-IT' : 'en-US';
+  return safe.toLocaleString(numberLocale, {
     minimumFractionDigits: decimals,
     maximumFractionDigits: decimals,
   });
@@ -138,8 +135,7 @@ export function formatNumber(value: number, decimals = 0): string {
 
 /**
  * Converts a `'yyyy-MM-dd'` date input string to a noon-UTC ISO timestamp
- * (`YYYY-MM-DDT12:00:00.000Z`) so local-date rendering never shifts across
- * midnight boundaries in Americas/Europe/Asia timezones.
+ * (`YYYY-MM-DDT12:00:00.000Z`) so local-date rendering stays stable across timezones.
  */
 export function dateInputToIso(yyyyMmDd: string): string {
   if (!yyyyMmDd) return new Date().toISOString();
@@ -153,47 +149,48 @@ export function dateInputToIso(yyyyMmDd: string): string {
 
 /**
  * Extracts a timezone-safe `'yyyy-MM-dd'` calendar date string from an ISO date.
+ * Noon-UTC date strings (`YYYY-MM-DDT12:00:00...Z`) preserve their explicit calendar date
+ * directly so even UTC+13/+14 timezones never shift across midnight.
  */
 export function isoToDateInput(iso: string): string {
   if (!iso) return format(new Date(), 'yyyy-MM-dd');
+  if (/^\d{4}-\d{2}-\d{2}T12:00:00(?:\.000)?(?:Z|\+00:00)$/i.test(iso)) {
+    return iso.slice(0, 10);
+  }
   const date = parseISO(iso);
   if (!isValid(date)) return format(new Date(), 'yyyy-MM-dd');
   return format(date, 'yyyy-MM-dd');
 }
 
 /**
- * Formats an ISO date string as a short date (e.g. "Jun 7, 2026").
- * @param dateStr - An ISO 8601 date string.
- * @param locale  - Display locale (`'en'` or `'it'`). Defaults to `'en'`.
- * @returns The formatted date, or `"Invalid date"` on parse failure.
+ * Computes signed whole calendar days remaining until `isoDate` (comparing `yyyy-MM-dd` dates).
+ * Returns `0` for today, positive for future deadlines, negative for overdue deadlines.
  */
-export function formatDate(dateStr: string, locale: 'en' | 'it' = 'en'): string {
+export function getCalendarDaysRemaining(isoDate: string): number {
+  if (!isoDate) return 0;
+  const targetDay = isoToDateInput(isoDate);
+  const todayDay = format(new Date(), 'yyyy-MM-dd');
+  const targetMs = new Date(`${targetDay}T12:00:00Z`).getTime();
+  const todayMs = new Date(`${todayDay}T12:00:00Z`).getTime();
+  if (!Number.isFinite(targetMs) || !Number.isFinite(todayMs)) return 0;
+  return Math.round((targetMs - todayMs) / 86400000);
+}
+
+/**
+ * Formats an ISO date string as a short date (e.g. "Jun 7, 2026").
+ */
+export function formatDate(dateStr: string, locale: Locale = 'en'): string {
   const date = parseISO(dateStr);
-  if (!isValid(date)) return 'Invalid date';
+  if (!isValid(date)) return locale === 'it' ? 'Data non valida' : 'Invalid date';
   return format(date, 'MMM d, yyyy', { locale: locale === 'it' ? it : enUS });
 }
 
 /**
- * Formats an ISO date string as date + time (e.g. "Jun 7, 2026 14:30").
- * @param dateStr - An ISO 8601 date string.
- * @param locale  - Display locale (`'en'` or `'it'`). Defaults to `'en'`.
- * @returns The formatted date-time, or `"Invalid date"` on parse failure.
- */
-export function formatDateTime(dateStr: string, locale: 'en' | 'it' = 'en'): string {
-  const date = parseISO(dateStr);
-  if (!isValid(date)) return 'Invalid date';
-  return format(date, 'MMM d, yyyy HH:mm', { locale: locale === 'it' ? it : enUS });
-}
-
-/**
  * Returns a human-readable relative time string (e.g. "3 hours ago").
- * @param dateStr - An ISO 8601 date string.
- * @param locale  - Display locale (`'en'` or `'it'`). Defaults to `'en'`.
- * @returns The relative time string, or `"Invalid date"` on parse failure.
  */
-export function formatRelativeTime(dateStr: string, locale: 'en' | 'it' = 'en'): string {
+export function formatRelativeTime(dateStr: string, locale: Locale = 'en'): string {
   const date = parseISO(dateStr);
-  if (!isValid(date)) return 'Invalid date';
+  if (!isValid(date)) return locale === 'it' ? 'Data non valida' : 'Invalid date';
   return formatDistanceToNow(date, {
     addSuffix: true,
     locale: locale === 'it' ? it : enUS,
@@ -202,12 +199,12 @@ export function formatRelativeTime(dateStr: string, locale: 'en' | 'it' = 'en'):
 
 /**
  * Formats a duration given in minutes as a compact `"Xh Ym"` string.
- * @param minutes - Total duration in minutes.
- * @returns A string such as `"3h 15m"`, `"45m"`, or `"2h"`.
  */
 export function formatDuration(minutes: number): string {
-  const hours = Math.floor(minutes / 60);
-  const mins = minutes % 60;
+  if (!Number.isFinite(minutes) || minutes <= 0) return '0m';
+  const totalMins = Math.round(minutes);
+  const hours = Math.floor(totalMins / 60);
+  const mins = totalMins % 60;
   if (hours === 0) return `${mins}m`;
   if (mins === 0) return `${hours}h`;
   return `${hours}h ${mins}m`;
@@ -219,45 +216,35 @@ export function formatDuration(minutes: number): string {
 
 /**
  * Calculates Return on Investment as a percentage.
- * @param totalProfit - Net profit (may be negative).
- * @param totalBuyIns - Sum of all buy-ins invested.
- * @returns ROI percentage, or `0` when `totalBuyIns` is zero.
  */
 export function calculateROI(totalProfit: number, totalBuyIns: number): number {
-  if (totalBuyIns === 0) return 0;
+  if (!Number.isFinite(totalProfit) || !Number.isFinite(totalBuyIns) || totalBuyIns <= 0) return 0;
   return (totalProfit / totalBuyIns) * 100;
 }
 
 /**
  * Calculates In-The-Money percentage.
- * @param cashCount        - Number of tournaments that cashed.
- * @param totalTournaments - Total number of tournaments played.
- * @returns ITM percentage, or `0` when `totalTournaments` is zero.
  */
 export function calculateITM(cashCount: number, totalTournaments: number): number {
-  if (totalTournaments === 0) return 0;
+  if (!Number.isFinite(cashCount) || !Number.isFinite(totalTournaments) || totalTournaments <= 0) {
+    return 0;
+  }
   return (cashCount / totalTournaments) * 100;
 }
 
 /**
  * Calculates the hourly profit rate.
- * @param totalProfit  - Net profit (may be negative).
- * @param totalMinutes - Total time played in minutes.
- * @returns Profit per hour, or `0` when `totalMinutes` is zero.
  */
 export function calculateHourlyRate(totalProfit: number, totalMinutes: number): number {
-  if (totalMinutes === 0) return 0;
+  if (!Number.isFinite(totalProfit) || !Number.isFinite(totalMinutes) || totalMinutes <= 0) return 0;
   return totalProfit / (totalMinutes / 60);
 }
 
 /**
  * Calculates the win-rate as a percentage of profitable sessions.
- * @param winCount      - Number of sessions with positive profit.
- * @param totalSessions - Total number of sessions.
- * @returns Win-rate percentage, or `0` when `totalSessions` is zero.
  */
 export function calculateWinRate(winCount: number, totalSessions: number): number {
-  if (totalSessions === 0) return 0;
+  if (!Number.isFinite(winCount) || !Number.isFinite(totalSessions) || totalSessions <= 0) return 0;
   return (winCount / totalSessions) * 100;
 }
 
@@ -266,31 +253,46 @@ export function calculateWinRate(winCount: number, totalSessions: number): numbe
 // ---------------------------------------------------------------------------
 
 /**
- * Computes the net profit for a single session.
- * @param session - The session to evaluate.
- * @returns `totalCashes − totalBuyIns`.
+ * Returns `true` when a session (or public session snapshot) carries finite buy-in and cash figures.
  */
-export function getSessionProfit(session: Session): number {
-  return session.totalCashes - session.totalBuyIns;
+export function hasSessionProfit(
+  session?: { totalCashes?: number; totalBuyIns?: number } | null,
+): boolean {
+  return (
+    typeof session?.totalCashes === 'number' &&
+    typeof session?.totalBuyIns === 'number' &&
+    Number.isFinite(session.totalCashes) &&
+    Number.isFinite(session.totalBuyIns)
+  );
+}
+
+/**
+ * Computes the cent-rounded net profit for a single session (`totalCashes − totalBuyIns`).
+ * Returns `0` when monetary fields are absent or non-finite.
+ */
+export function getSessionProfit(
+  session: Pick<Session, 'totalCashes' | 'totalBuyIns'> | Partial<Pick<Session, 'totalCashes' | 'totalBuyIns'>>,
+): number {
+  const cashes = Number(session.totalCashes);
+  const buyIns = Number(session.totalBuyIns);
+  if (!Number.isFinite(cashes) || !Number.isFinite(buyIns)) return 0;
+  const rounded = Math.round((cashes - buyIns) * 100) / 100;
+  return Object.is(rounded, -0) ? 0 : rounded;
 }
 
 /**
  * Computes the average buy-in per event within a session (Session ABI).
- * Falls back to `totalBuyIns` when the event count is unavailable.
- * @param session - The session to evaluate.
- * @returns Average buy-in per event.
  */
 export function getSessionBuyIn(session: Session): number {
+  const buyIns = Number.isFinite(session.totalBuyIns) ? session.totalBuyIns : 0;
   if (session.eventCount && session.eventCount > 0) {
-    return session.totalBuyIns / session.eventCount;
+    return buyIns / session.eventCount;
   }
-  return session.totalBuyIns;
+  return buyIns;
 }
 
 /**
  * Checks whether a session ended in profit.
- * @param session - The session to evaluate.
- * @returns `true` if net profit is strictly positive.
  */
 export function isSessionProfitable(session: Session): boolean {
   return getSessionProfit(session) > 0;
@@ -325,13 +327,28 @@ export function sortSessionsAsc(sessions: Session[]): Session[] {
 /**
  * Evaluates bankroll health based on how many average buy-ins the
  * player can afford, compared to game-type-specific recommendations.
+ * Returns `'uncalibrated'` only when ABI `<= 0` or the user has no poker room accounts;
+ * returns `'danger'` when the user has poker room accounts and active ABI (`> 0`)
+ * with a depleted (`<= 0`) playable bankroll.
  */
 export function getBankrollHealth(
   bankroll: number,
   avgBuyIn: number,
-  gameType: GameType,
+  gameType: GameType = 'mtt',
+  hasPokerRooms = true,
 ): BankrollHealthStatus {
-  if (avgBuyIn <= 0) return 'healthy';
+  if (
+    !Number.isFinite(bankroll) ||
+    !Number.isFinite(avgBuyIn) ||
+    avgBuyIn <= 0 ||
+    !hasPokerRooms
+  ) {
+    return 'uncalibrated';
+  }
+
+  if (bankroll <= 0) {
+    return 'danger';
+  }
 
   const recommendedBuyIns: Record<GameType, number> = {
     mtt: 100,
@@ -341,34 +358,16 @@ export function getBankrollHealth(
   };
 
   const recommended = recommendedBuyIns[gameType];
-  const ratio = avgBuyIn > 0 ? bankroll / avgBuyIn : Infinity;
+  const ratio = bankroll / avgBuyIn + 1e-9;
 
   if (ratio >= recommended) return 'healthy';
   if (ratio >= recommended * 0.5) return 'caution';
   return 'danger';
 }
 
-/**
- * Returns the recommended number of buy-ins for a given game type.
- * @param gameType - The type of game.
- * @returns Recommended buy-in count.
- */
-export function getRecommendedBuyIns(gameType: GameType): number {
-  const map: Record<GameType, number> = { mtt: 100, cash: 30, sng: 50, spin: 50 };
-  return map[gameType];
-}
-
 // ---------------------------------------------------------------------------
 // Label Maps
 // ---------------------------------------------------------------------------
-
-/** Human-readable labels for each game type. */
-export const gameTypeLabels: Record<GameType, string> = {
-  mtt: 'MTT',
-  cash: 'Cash Game',
-  sng: 'Sit & Go',
-  spin: 'Spin & Go',
-};
 
 /** Human-readable labels for each platform. */
 export const platformLabels: Record<Platform, string> = {
@@ -384,38 +383,20 @@ export const platformLabels: Record<Platform, string> = {
   other: 'Other',
 };
 
-/** Human-readable labels for each tournament structure. */
-export const structureLabels: Record<TournamentStructure, string> = {
-  regular: 'Regular',
-  turbo: 'Turbo',
-  hyper: 'Hyper-Turbo',
-  deep: 'Deep Stack',
-};
-
-/** Human-readable labels for each tournament type. */
-export const tournamentTypeLabels: Record<TournamentType, string> = {
-  freezeout: 'Freezeout',
-  reentry: 'Re-entry',
-  rebuy: 'Rebuy',
-  bounty: 'Bounty / PKO',
-  mystery_bounty: 'Mystery Bounty',
-  satellite: 'Satellite',
-  freeroll: 'Freeroll',
-};
+/** Returns a localized display label for a platform (localizes `'other'` for Italian). */
+export function getPlatformLabel(platform: Platform, locale: Locale = 'en'): string {
+  if (platform === 'other') return locale === 'it' ? 'Altro' : 'Other';
+  return platformLabels[platform] || platform;
+}
 
 // ---------------------------------------------------------------------------
 // Color / CSS Helpers
 // ---------------------------------------------------------------------------
 
-export function getProfitColor(amount: number): string {
-  if (amount > 0) return 'var(--accent-green)';
-  if (amount < 0) return 'var(--accent-red)';
-  return 'var(--text-muted)';
-}
-
 export function getProfitClass(amount: number): string {
-  if (amount > 0) return 'profit-positive';
-  if (amount < 0) return 'profit-negative';
+  const safe = Number.isFinite(amount) ? Math.round(amount * 100) / 100 : 0;
+  if (safe > 0) return 'profit-positive';
+  if (safe < 0) return 'profit-negative';
   return 'profit-neutral';
 }
 
@@ -423,17 +404,17 @@ export function getProfitClass(amount: number): string {
 // Time Filter Helpers
 // ---------------------------------------------------------------------------
 
-export function getTimeFilterDate(filter: TimeFilter): Date {
+function getTimeFilterDate(filter: TimeFilter): Date {
   const now = new Date();
   switch (filter) {
     case '7d':
-      return new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
+      return subDays(now, 6);
     case '30d':
-      return new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
+      return subDays(now, 29);
     case '90d':
-      return new Date(now.getTime() - 90 * 24 * 60 * 60 * 1000);
+      return subDays(now, 89);
     case '1y':
-      return new Date(now.getTime() - 365 * 24 * 60 * 60 * 1000);
+      return subDays(now, 364);
     case 'all':
       return new Date(0);
   }
@@ -441,9 +422,7 @@ export function getTimeFilterDate(filter: TimeFilter): Date {
 
 export function filterSessionsByTime(sessions: Session[], filter: TimeFilter): Session[] {
   if (filter === 'all') return sessions;
-  const cutoff = getTimeFilterDate(filter);
-  cutoff.setHours(0, 0, 0, 0);
-  const cutoffStr = format(cutoff, 'yyyy-MM-dd');
+  const cutoffStr = format(getTimeFilterDate(filter), 'yyyy-MM-dd');
   return sessions.filter((s) => isoToDateInput(s.date) >= cutoffStr);
 }
 
@@ -457,89 +436,142 @@ export function formatChartDayLabel(dateStr: string, includeYear: boolean): stri
   return includeYear ? `${parts[1]}/${parts[2]}/${parts[0].slice(2)}` : `${parts[1]}/${parts[2]}`;
 }
 
+function addUtcDays(yyyyMmDd: string, deltaDays: number): string {
+  const d = new Date(`${yyyyMmDd}T12:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + deltaDays);
+  return d.toISOString().split('T')[0];
+}
+
 /**
  * Reconstructs the daily Playable Bankroll curve from `poker_room` accounts and their
- * ledger transactions. Anchors `"Initial Balance"` entries to the earliest activity date
- * of their respective account so backdated entries never push historical balances negative.
+ * ledger transactions using integer-cent arithmetic:
+ * - Always anchors the tail on `todayStr` (clamping >7,300-day spans at the oldest end, never today).
+ * - Excludes future-dated transactions from today's anchor so historical points never inflate.
+ * - Emits a clean pre-Day-1 anchor whenever Day 1 contains sessions/cashflows.
+ * - Downsamples spans > 365 days while preserving endpoints and bucket min/max extrema.
  */
 export function buildPlayableBankrollCurve(
   accounts: BankrollAccount[],
   transactions: BankrollTransaction[],
-  filter: TimeFilter = 'all'
+  filter: TimeFilter = 'all',
 ): { labels: string[]; values: number[] } {
   const playableAccounts = accounts.filter((a) => a.category === 'poker_room');
-  const totalBankroll = playableAccounts.reduce((sum, a) => sum + a.balance, 0);
+  const totalBankrollCents = playableAccounts.reduce(
+    (sum, a) => sum + Math.round((Number.isFinite(a.balance) ? a.balance : 0) * 100),
+    0,
+  );
   const playableAccountIds = new Set(playableAccounts.map((a) => a.id));
   const accountById = new Map(playableAccounts.map((a) => [a.id, a]));
 
-  const earliestAccountTxDay = new Map<string, string>();
-  transactions.forEach((tx) => {
-    if (!playableAccountIds.has(tx.accountId)) return;
-    const key = isoToDateInput(tx.date);
-    const prev = earliestAccountTxDay.get(tx.accountId);
-    if (!prev || key < prev) {
-      earliestAccountTxDay.set(tx.accountId, key);
-    }
-  });
-
-  const dayChanges = new Map<string, number>();
   const todayStr = format(new Date(), 'yyyy-MM-dd');
+
+  const earliestAccountTxDay = new Map<string, string>();
+  const playableTxs: BankrollTransaction[] = [];
+
+  for (const tx of transactions) {
+    if (!playableAccountIds.has(tx.accountId)) continue;
+    playableTxs.push(tx);
+    const key = isoToDateInput(tx.date);
+    if (key <= todayStr) {
+      const prev = earliestAccountTxDay.get(tx.accountId);
+      if (!prev || key < prev) {
+        earliestAccountTxDay.set(tx.accountId, key);
+      }
+    }
+  }
+
+  const dayChangesCents = new Map<string, number>();
+  const nonInitialDays = new Set<string>();
+  let futureChangesCents = 0;
   let earliestDay = todayStr;
   let hasPlayableTx = false;
 
-  transactions.forEach((tx) => {
-    if (!playableAccountIds.has(tx.accountId)) return;
-    hasPlayableTx = true;
+  // First pass: resolve each tx's effective day & detect days with non-initial activity
+  const resolvedTxs: { key: string; deltaCents: number; isInitial: boolean }[] = [];
+  for (const tx of playableTxs) {
+    const rawAmount = Number.isFinite(tx.amount) ? tx.amount : 0;
     const delta =
       tx.type === 'withdrawal'
-        ? -Math.abs(tx.amount)
+        ? -Math.abs(rawAmount)
         : tx.type === 'deposit'
-          ? Math.abs(tx.amount)
-          : tx.amount;
+          ? Math.abs(rawAmount)
+          : rawAmount;
+    const deltaCents = Math.round(delta * 100);
     let key = isoToDateInput(tx.date);
-    if (tx.notes === 'Initial Balance') {
+    const isInitial = tx.notes === 'Initial Balance';
+
+    if (isInitial) {
       const earliestForAcc = earliestAccountTxDay.get(tx.accountId);
       const accCreatedAt = accountById.get(tx.accountId)?.createdAt;
       const accCreatedDay = accCreatedAt ? isoToDateInput(accCreatedAt) : undefined;
       if (earliestForAcc && earliestForAcc < key) key = earliestForAcc;
       if (accCreatedDay && accCreatedDay < key) key = accCreatedDay;
     }
-    dayChanges.set(key, (dayChanges.get(key) || 0) + delta);
-    if (key < earliestDay) earliestDay = key;
-  });
 
-  if (!hasPlayableTx && totalBankroll === 0) {
+    if (key > todayStr) {
+      futureChangesCents += deltaCents;
+      continue;
+    }
+
+    hasPlayableTx = true;
+    if (!isInitial) nonInitialDays.add(key);
+    if (key < earliestDay) earliestDay = key;
+    resolvedTxs.push({ key, deltaCents, isInitial });
+  }
+
+  const todayBankrollCents = totalBankrollCents - futureChangesCents;
+
+  if (!hasPlayableTx && todayBankrollCents === 0) {
     return { labels: [], values: [] };
   }
 
-  const baselineStartD = new Date(`${earliestDay}T12:00:00Z`);
-  if (!hasPlayableTx || earliestDay === todayStr) {
-    baselineStartD.setUTCDate(baselineStartD.getUTCDate() - 1);
-  }
-  const todayD = new Date(`${todayStr}T12:00:00Z`);
+  // If Day 1 has non-initial activity (sessions/deposits/etc.), shift Day-1 Initial Balance
+  // to the pre-Day-1 anchor day so the chart displays Opening Roll -> Day 1 Result cleanly.
+  const needsPreDayOneAnchor =
+    !hasPlayableTx || earliestDay === todayStr || nonInitialDays.has(earliestDay);
 
+  const preDayOne = addUtcDays(earliestDay, -1);
+
+  for (const item of resolvedTxs) {
+    const targetDay =
+      item.isInitial && needsPreDayOneAnchor && item.key === earliestDay ? preDayOne : item.key;
+    dayChangesCents.set(targetDay, (dayChangesCents.get(targetDay) || 0) + item.deltaCents);
+  }
+
+  let startDay = needsPreDayOneAnchor ? preDayOne : earliestDay;
+
+  // Clamp long history (>7,300 days) by advancing startDay so todayStr is ALWAYS the final point
+  const MAX_SPAN_DAYS = 7300;
+  const minAllowedStartDay = addUtcDays(todayStr, -(MAX_SPAN_DAYS - 1));
+  if (startDay < minAllowedStartDay) {
+    startDay = minAllowedStartDay;
+  }
+
+  const startMs = new Date(`${startDay}T12:00:00Z`).getTime();
+  const todayMs = new Date(`${todayStr}T12:00:00Z`).getTime();
   const totalSpanDays = Math.min(
-    7300,
-    Math.max(2, Math.ceil((todayD.getTime() - baselineStartD.getTime()) / 86400000) + 1)
+    MAX_SPAN_DAYS,
+    Math.max(2, Math.round((todayMs - startMs) / 86400000) + 1),
   );
 
   const allDays: string[] = [];
   for (let i = 0; i < totalSpanDays; i++) {
-    const d = new Date(baselineStartD.getTime() + i * 86400000);
+    const d = new Date(startMs + i * 86400000);
     allDays.push(d.toISOString().split('T')[0]);
   }
 
   const byDay = new Map<string, number>();
-  let runningBankroll = totalBankroll;
+  let runningCents = todayBankrollCents;
   for (let i = allDays.length - 1; i >= 0; i--) {
     const key = allDays[i];
-    byDay.set(key, Math.round(runningBankroll * 100) / 100);
-    if (dayChanges.has(key)) {
-      runningBankroll -= dayChanges.get(key)!;
+    byDay.set(key, runningCents / 100);
+    const change = dayChangesCents.get(key);
+    if (change) {
+      runningCents -= change;
     }
   }
 
-  let chronologicalDays = Array.from(byDay.keys()).sort();
+  let chronologicalDays = allDays;
 
   if (filter !== 'all') {
     const cutoffStr = format(getTimeFilterDate(filter), 'yyyy-MM-dd');
@@ -547,10 +579,53 @@ export function buildPlayableBankrollCurve(
     if (filteredDays.length >= 2) {
       chronologicalDays = filteredDays;
     } else {
+      const startVal = byDay.get(cutoffStr) ?? byDay.get(allDays[0]) ?? todayBankrollCents / 100;
       chronologicalDays = [cutoffStr, todayStr];
-      if (!byDay.has(cutoffStr)) byDay.set(cutoffStr, totalBankroll);
-      if (!byDay.has(todayStr)) byDay.set(todayStr, totalBankroll);
+      if (!byDay.has(cutoffStr)) byDay.set(cutoffStr, startVal);
+      if (!byDay.has(todayStr)) byDay.set(todayStr, todayBankrollCents / 100);
     }
+  }
+
+  // Downsample long spans (> 365 days) while preserving endpoints and bucket min/max extrema
+  if (chronologicalDays.length > 365) {
+    const bucketCount = 180;
+    const innerLen = chronologicalDays.length - 2;
+    const bucketSize = innerLen / bucketCount;
+    const sampled: string[] = [chronologicalDays[0]];
+
+    for (let b = 0; b < bucketCount; b++) {
+      const bStart = 1 + Math.floor(b * bucketSize);
+      const bEnd = Math.min(chronologicalDays.length - 2, Math.floor((b + 1) * bucketSize));
+      if (bStart > bEnd) continue;
+
+      let minIdx = bStart;
+      let maxIdx = bStart;
+      let minVal = byDay.get(chronologicalDays[bStart]) ?? 0;
+      let maxVal = minVal;
+
+      for (let i = bStart + 1; i <= bEnd; i++) {
+        const v = byDay.get(chronologicalDays[i]) ?? 0;
+        if (v < minVal) {
+          minVal = v;
+          minIdx = i;
+        }
+        if (v > maxVal) {
+          maxVal = v;
+          maxIdx = i;
+        }
+      }
+
+      if (minIdx === maxIdx) {
+        sampled.push(chronologicalDays[minIdx]);
+      } else if (minIdx < maxIdx) {
+        sampled.push(chronologicalDays[minIdx], chronologicalDays[maxIdx]);
+      } else {
+        sampled.push(chronologicalDays[maxIdx], chronologicalDays[minIdx]);
+      }
+    }
+
+    sampled.push(chronologicalDays[chronologicalDays.length - 1]);
+    chronologicalDays = sampled;
   }
 
   const firstYear = chronologicalDays[0]?.slice(0, 4);
@@ -559,7 +634,7 @@ export function buildPlayableBankrollCurve(
 
   return {
     labels: chronologicalDays.map((d) => formatChartDayLabel(d, includeYear)),
-    values: chronologicalDays.map((d) => byDay.get(d) ?? totalBankroll),
+    values: chronologicalDays.map((d) => byDay.get(d) ?? todayBankrollCents / 100),
   };
 }
 
@@ -619,21 +694,21 @@ export function calculateBestStreak(sessions: Session[]): number {
 export function calculateMaxDrawdown(sessions: Session[]): number {
   if (sessions.length === 0) return 0;
   const sorted = sortSessionsAsc(sessions);
-  let cumProfit = 0;
-  let peak = 0;
-  let maxDd = 0;
+  let cumCents = 0;
+  let peakCents = 0;
+  let maxDdCents = 0;
 
   for (const s of sorted) {
-    cumProfit += getSessionProfit(s);
-    if (cumProfit > peak) {
-      peak = cumProfit;
+    cumCents += Math.round(getSessionProfit(s) * 100);
+    if (cumCents > peakCents) {
+      peakCents = cumCents;
     }
-    const dd = peak - cumProfit;
-    if (dd > maxDd) {
-      maxDd = dd;
+    const dd = peakCents - cumCents;
+    if (dd > maxDdCents) {
+      maxDdCents = dd;
     }
   }
-  return Math.round(maxDd * 100) / 100;
+  return maxDdCents / 100;
 }
 
 // ---------------------------------------------------------------------------
@@ -642,12 +717,25 @@ export function calculateMaxDrawdown(sessions: Session[]): number {
 
 /**
  * Triggers a browser download of an RFC-4180 CSV file with UTF-8 BOM for Excel.
+ * Neutralizes spreadsheet formula-injection prefixes (`=`, `+`, `-`, `@`, `\t`, `\r`)
+ * on non-numeric string cells.
  */
-export function downloadCsv(filename: string, headers: string[], rows: (string | number | null | undefined)[][]): void {
+export function downloadCsv(
+  filename: string,
+  headers: string[],
+  rows: (string | number | null | undefined)[][],
+): void {
   if (typeof window === 'undefined') return;
   const escapeCell = (val: string | number | null | undefined): string => {
     if (val === null || val === undefined) return '';
-    const str = String(val);
+    let str = String(val);
+    if (
+      typeof val === 'string' &&
+      /^[=+\-@\t\r]/.test(str) &&
+      !/^[+-]?\d+(\.\d+)?$/.test(str.trim())
+    ) {
+      str = `'${str}`;
+    }
     if (/[",\n\r]/.test(str)) {
       return `"${str.replace(/"/g, '""')}"`;
     }
@@ -673,7 +761,9 @@ export function downloadCsv(filename: string, headers: string[], rows: (string |
  */
 export function downloadJson(filename: string, payload: unknown): void {
   if (typeof window === 'undefined') return;
-  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8;' });
+  const blob = new Blob([JSON.stringify(payload, null, 2)], {
+    type: 'application/json;charset=utf-8;',
+  });
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
@@ -688,22 +778,14 @@ export function downloadJson(filename: string, payload: unknown): void {
 // General Utilities
 // ---------------------------------------------------------------------------
 
-export function clamp(value: number, min: number, max: number): number {
-  return Math.min(Math.max(value, min), max);
-}
-
 export function getInitials(name: string): string {
-  return name
-    .split(' ')
+  const parts = (name || '').trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return '?';
+  return parts
     .map((n) => n[0])
     .join('')
     .toUpperCase()
     .substring(0, 2);
-}
-
-export function truncate(str: string, maxLength: number): string {
-  if (str.length <= maxLength) return str;
-  return str.substring(0, maxLength - 3) + '...';
 }
 
 export function cn(...classes: (string | undefined | null | false)[]): string {

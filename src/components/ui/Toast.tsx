@@ -10,8 +10,8 @@ import React, {
   useEffect,
 } from 'react';
 import { CheckCircle, XCircle, Info, X } from 'lucide-react';
-import { cn } from '@/lib/utils';
-import { generateId } from '@/lib/utils';
+import { cn, generateId } from '@/lib/utils';
+import { useI18n } from '@/i18n';
 import styles from './Toast.module.css';
 
 type ToastType = 'success' | 'error' | 'info';
@@ -41,16 +41,22 @@ export function useToast() {
 function ToastNotification({
   item,
   onDismiss,
+  dismissLabel,
 }: {
   item: ToastItem;
   onDismiss: (id: string) => void;
+  dismissLabel: string;
 }) {
-  const timerRef = useRef<ReturnType<typeof setTimeout>>(null);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [paused, setPaused] = useState(false);
 
   useEffect(() => {
+    if (paused) return;
     timerRef.current = setTimeout(() => onDismiss(item.id), 4000);
-    return () => { if (timerRef.current) clearTimeout(timerRef.current); };
-  }, [item.id, onDismiss]);
+    return () => {
+      if (timerRef.current) clearTimeout(timerRef.current);
+    };
+  }, [item.id, onDismiss, paused]);
 
   const icons: Record<ToastType, React.ReactNode> = {
     success: <CheckCircle size={18} />,
@@ -59,13 +65,19 @@ function ToastNotification({
   };
 
   return (
-    <div className={cn(styles.toast, styles[item.type])} role="alert">
+    <div
+      className={cn(styles.toast, styles[item.type])}
+      role="alert"
+      onMouseEnter={() => setPaused(true)}
+      onMouseLeave={() => setPaused(false)}
+    >
       <span className={styles.icon}>{icons[item.type]}</span>
       <span className={styles.message}>{item.message}</span>
       <button
+        type="button"
         className={styles.closeBtn}
         onClick={() => onDismiss(item.id)}
-        aria-label="Dismiss notification"
+        aria-label={dismissLabel}
       >
         <X size={14} />
       </button>
@@ -74,15 +86,16 @@ function ToastNotification({
 }
 
 export function ToastProvider({ children }: { children: React.ReactNode }) {
+  const { t } = useI18n();
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
   const addToast = useCallback((type: ToastType, message: string) => {
     const id = generateId();
-    setToasts((prev) => [...prev, { id, type, message }]);
+    setToasts((prev) => [...prev.slice(-3), { id, type, message }]);
   }, []);
 
   const dismiss = useCallback((id: string) => {
-    setToasts((prev) => prev.filter((t) => t.id !== id));
+    setToasts((prev) => prev.filter((item) => item.id !== id));
   }, []);
 
   const toast = useMemo(
@@ -100,8 +113,13 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
     <ToastContext.Provider value={contextValue}>
       {children}
       <div className={styles.container} aria-live="polite">
-        {toasts.map((t) => (
-          <ToastNotification key={t.id} item={t} onDismiss={dismiss} />
+        {toasts.map((item) => (
+          <ToastNotification
+            key={item.id}
+            item={item}
+            onDismiss={dismiss}
+            dismissLabel={t.common.dismissToast}
+          />
         ))}
       </div>
     </ToastContext.Provider>

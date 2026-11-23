@@ -9,24 +9,6 @@
 /** Supported poker game formats. */
 export type GameType = 'mtt' | 'cash' | 'sng' | 'spin';
 
-/** Maps each `GameType` to a human-readable label string. */
-export type GameTypeLabel = {
-  [K in GameType]: string;
-};
-
-/** Tournament blind-structure speed categories. */
-export type TournamentStructure = 'regular' | 'turbo' | 'hyper' | 'deep';
-
-/** Tournament format / re-entry rules. */
-export type TournamentType =
-  | 'freezeout'
-  | 'reentry'
-  | 'rebuy'
-  | 'bounty'
-  | 'mystery_bounty'
-  | 'satellite'
-  | 'freeroll';
-
 /** Online poker platforms tracked by the application. */
 export type Platform =
   | 'pokerstars'
@@ -62,7 +44,7 @@ export interface AggregatedMTTSession {
   duration: number;
   /** Number of MTTs played in this session. */
   eventCount: number;
-  /** Number of MTTs that paid out (cashed). */
+  /** Number of MTTs that paid out (cashes). */
   cashesCount: number;
   /** Total amount spent on buy-ins across all events. */
   totalBuyIns: number;
@@ -125,14 +107,14 @@ export interface BankrollTransaction {
   notes: string;
   /** Session that triggered this transaction, if applicable. */
   sessionId?: string;
-  /** Paired transfer group UUID (`[tid:<uuid>]`), if applicable. */
+  /** Paired transfer group UUID, if applicable. */
   transferGroupId?: string;
   /** ISO 8601 creation timestamp. */
   createdAt: string;
 }
 
 /** Traffic-light indicator for bankroll adequacy. */
-export type BankrollHealthStatus = 'healthy' | 'caution' | 'danger';
+export type BankrollHealthStatus = 'healthy' | 'caution' | 'danger' | 'uncalibrated';
 
 // ---------------------------------------------------------------------------
 // Player / Profile Types
@@ -151,7 +133,7 @@ export interface PlayerPrivacySettings {
   autoShareGoals: boolean;
 }
 
-/** A player's public-facing profile information. */
+/** A player's profile information (public fields + own private config when `isCurrentUser`). */
 export interface PlayerProfile {
   /** Unique player identifier. */
   id: string;
@@ -159,7 +141,7 @@ export interface PlayerProfile {
   username: string;
   /** Display name shown in the UI. */
   displayName: string;
-  /** Avatar color hex or image URL. */
+  /** Avatar image URL (or empty string for initials). */
   avatar: string;
   /** Short biography / tagline. */
   bio: string;
@@ -175,13 +157,17 @@ export interface PlayerProfile {
   platforms: Platform[];
   /** ISO 8601 date when the player joined GrindHub. */
   joinedAt: string;
+  /** Public display currency for this player's reported stats/sessions. */
+  displayCurrency?: Currency;
   /** Privacy toggles for profile stats. */
   privacy: PlayerPrivacySettings;
-  /** Synced cross-device application preferences. */
+  /** Synced cross-device application preferences (only populated for current user). */
   preferences?: Partial<AppSettings>;
   /** Unlocked achievement IDs. */
   achievements?: string[];
-  /** Onboarding demo data lifecycle state. */
+  /** Per-achievement unlock ISO timestamps (populated for current user). */
+  achievementDates?: Record<string, string>;
+  /** Onboarding demo data lifecycle state (populated for current user). */
   demoStatus?: 'uninitialized' | 'active' | 'cleared';
   /** `true` when this profile represents the authenticated user. */
   isCurrentUser?: boolean;
@@ -229,6 +215,20 @@ export interface SocialAuthorSummary {
   username: string;
   displayName: string;
   avatar: string;
+  currency?: Currency;
+}
+
+/** Sanitized public session snapshot embedded in `session_result` posts (never includes private `notes`). */
+export interface SocialSessionSnapshot {
+  id?: string;
+  date?: string;
+  platforms?: Platform[];
+  duration?: number;
+  eventCount?: number;
+  cashesCount?: number;
+  totalBuyIns?: number;
+  totalCashes?: number;
+  currency?: Currency;
 }
 
 /** Types of posts that can appear in the social feed. */
@@ -240,7 +240,7 @@ export interface SocialPost {
   id: string;
   /** Player ID of the post author. */
   authorId: string;
-  /** Resolved author details from DB join. */
+  /** Resolved author details from DB join/RPC. */
   author?: SocialAuthorSummary;
   /** Category of the post. */
   type: PostType;
@@ -248,12 +248,18 @@ export interface SocialPost {
   content: string;
   /** Arbitrary structured data attached to the post. */
   data?: Record<string, unknown>;
-  /** Optional embedded session snapshot for session-result posts. */
-  sessionData?: Partial<AggregatedMTTSession>;
-  /** Array of user IDs who gave kudos. */
+  /** Optional sanitized session snapshot for session-result posts. */
+  sessionData?: SocialSessionSnapshot;
+  /** Array of user IDs who gave kudos (kept in sync for compatibility; prefer `kudosCount`/`viewerHasKudoed`). */
   kudos: string[];
-  /** Threaded comments on the post. */
+  /** Total number of kudos received on this post. */
+  kudosCount: number;
+  /** Whether the authenticated viewer has given kudos to this post. */
+  viewerHasKudoed: boolean;
+  /** Threaded comments loaded on the post (capped per page). */
   comments: PostComment[];
+  /** Total comment count on this post. */
+  commentsCount: number;
   /** ISO 8601 creation timestamp. */
   createdAt: string;
   /** Whether the post is visible to all users. */
@@ -266,7 +272,7 @@ export interface PostComment {
   id: string;
   /** Player ID of the comment author. */
   authorId: string;
-  /** Resolved author details from DB join. */
+  /** Resolved author details from DB join/RPC. */
   author?: SocialAuthorSummary;
   /** Text content of the comment. */
   content: string;
@@ -280,6 +286,7 @@ export interface CommunityLeaderboardEntry {
   name: string;
   username: string;
   avatar?: string;
+  currency?: Currency;
   sessionsLogged: number;
   mttsLogged: number;
   netProfit: number | null;
@@ -318,7 +325,7 @@ export interface Goal {
   /** ISO 8601 creation timestamp. */
   createdAt: string;
   /** ISO 8601 timestamp when the goal was completed, if applicable. */
-  completedAt?: string;
+  completedAt?: string | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -336,8 +343,6 @@ export interface AppSettings {
   locale: Locale;
   /** Color theme — currently only dark mode is supported. */
   theme: 'dark';
-  /** Default game type for new sessions. */
-  defaultGameType: GameType;
   /** Default platform for new sessions. */
   defaultPlatform: Platform;
   /** Whether new sessions are auto-shared to the social feed. */
@@ -348,21 +353,5 @@ export interface AppSettings {
 // Utility Types
 // ---------------------------------------------------------------------------
 
-/** An inclusive date range defined by ISO 8601 strings. */
-export interface DateRange {
-  /** Start date (inclusive). */
-  start: string;
-  /** End date (inclusive). */
-  end: string;
-}
-
-/** Preset time-range filters for dashboard views. */
+/** Preset time-range filters for dashboard/analytics/bankroll views. */
 export type TimeFilter = '7d' | '30d' | '90d' | '1y' | 'all';
-
-/** A single labelled data point for chart rendering. */
-export interface ChartDataPoint {
-  /** Display label (e.g. month name or category). */
-  label: string;
-  /** Numeric value to chart. */
-  value: number;
-}

@@ -8,21 +8,25 @@ import type { AppSettings } from '@/types';
 import { profileService } from '@/lib/services/profile-service';
 import { useProfileStore } from './profile-store';
 
+export const SETTINGS_STORAGE_KEY = 'grindhub-settings';
+
 const DEFAULT_SETTINGS: AppSettings = {
   currency: 'EUR',
   locale: 'en',
   theme: 'dark',
-  defaultGameType: 'mtt',
   defaultPlatform: 'pokerstars',
   autoShareSessions: false,
 };
+
+let remoteSyncSeq = 0;
 
 interface SettingsState {
   settings: AppSettings;
 }
 
 interface SettingsActions {
-  updateSettings: (updates: Partial<AppSettings>) => void;
+  updateSettings: (updates: Partial<AppSettings>, options?: { syncRemote?: boolean }) => void;
+  setLocalSettingsOnly: (updates: Partial<AppSettings>) => void;
   hydrateSettings: (prefs?: Partial<AppSettings>) => void;
   resetSettings: () => void;
 }
@@ -34,19 +38,33 @@ export const useSettingsStore = create<SettingsStore>()(
     (set, get) => ({
       settings: { ...DEFAULT_SETTINGS },
 
-      updateSettings: (updates) => {
-        const nextSettings = { ...get().settings, ...updates };
+      setLocalSettingsOnly: (updates) => {
+        const nextSettings: AppSettings = { ...get().settings, ...updates };
         set({ settings: nextSettings });
+      },
+
+      updateSettings: (updates, options) => {
+        const nextSettings: AppSettings = { ...get().settings, ...updates };
+        set({ settings: nextSettings });
+
+        if (options?.syncRemote === false) return;
 
         const profile = useProfileStore.getState().profile;
         if (profile?.id) {
+          const seq = ++remoteSyncSeq;
+          const targetUserId = profile.id;
           profileService
-            .updateProfile(profile.id, { preferences: nextSettings })
+            .updateProfile(targetUserId, {
+              preferences: nextSettings,
+              displayCurrency: nextSettings.currency,
+            })
             .then(() => {
+              if (seq !== remoteSyncSeq) return;
               const latestProfile = useProfileStore.getState().profile;
-              if (latestProfile && latestProfile.id === profile.id) {
+              if (latestProfile && latestProfile.id === targetUserId) {
                 useProfileStore.getState().setupProfile({
                   ...latestProfile,
+                  displayCurrency: nextSettings.currency,
                   preferences: nextSettings,
                 });
               }
@@ -55,23 +73,50 @@ export const useSettingsStore = create<SettingsStore>()(
         }
       },
 
+      /**
+       * Hydrates settings cleanly from server preferences by merging over `DEFAULT_SETTINGS`
+       * (never over stale previous-user localStorage state).
+       */
       hydrateSettings: (prefs) => {
-        if (!prefs) return;
-        set((state) => ({
+        const cleanPrefs: Partial<AppSettings> = {};
+        if (prefs) {
+          if (prefs.currency === 'EUR' || prefs.currency === 'USD' || prefs.currency === 'GBP') {
+            cleanPrefs.currency = prefs.currency;
+          }
+          if (prefs.locale === 'en' || prefs.locale === 'it') {
+            cleanPrefs.locale = prefs.locale;
+          }
+          if (prefs.theme === 'dark') {
+            cleanPrefs.theme = prefs.theme;
+          }
+          if (prefs.defaultPlatform) {
+            cleanPrefs.defaultPlatform = prefs.defaultPlatform;
+          }
+          if (typeof prefs.autoShareSessions === 'boolean') {
+            cleanPrefs.autoShareSessions = prefs.autoShareSessions;
+          }
+        }
+        set({
           settings: {
-            ...state.settings,
-            ...prefs,
+            ...DEFAULT_SETTINGS,
+            ...cleanPrefs,
           },
-        }));
+        });
       },
 
-      resetSettings: () => set({ settings: { ...DEFAULT_SETTINGS } }),
+      resetSettings: () => {
+        remoteSyncSeq++;
+        set({ settings: { ...DEFAULT_SETTINGS } });
+        if (typeof window !== 'undefined') {
+          window.localStorage.removeItem(SETTINGS_STORAGE_KEY);
+        }
+      },
     }),
     {
-      name: 'grindhub-settings',
+      name: SETTINGS_STORAGE_KEY,
       partialize: (state) => ({
         settings: state.settings,
       }),
-    }
-  )
+    },
+  ),
 );

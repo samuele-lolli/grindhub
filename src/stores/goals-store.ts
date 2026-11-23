@@ -1,13 +1,16 @@
 import { create } from 'zustand';
 import type { Goal, GoalStatus, PlayerStats, Session } from '@/types';
-import { isoToDateInput } from '@/lib/utils';
+import { getCalendarDaysRemaining, isoToDateInput } from '@/lib/utils';
 import { goalsService } from '@/lib/services/goals-service';
+import { profileService } from '@/lib/services/profile-service';
+import { getTranslations } from '@/i18n';
 import { useProfileStore } from './profile-store';
+import { useSettingsStore } from './settings-store';
 import { useSocialStore } from './social-store';
 
 /**
  * Achievement unlocked by a user.
- * Stored exclusively in `public.profiles.achievements` (no browser localStorage leak across accounts).
+ * Stored monotonically in `public.profiles.achievements` + `public.user_private_config.achievement_dates`.
  */
 export interface Achievement {
   id: string;
@@ -22,11 +25,11 @@ export interface AchievementDefinition {
   icon: 'Target' | 'Flame' | 'Trophy' | 'Zap' | 'Award' | 'Crown' | 'Gem' | 'Shield';
   target: number;
   unit: string;
-  getValue: (stats: PlayerStats, playableBankroll?: number) => number;
+  getValue: (stats: PlayerStats) => number;
 }
 
 export const ACHIEVEMENT_DEFINITIONS: AchievementDefinition[] = [
-  // Volume
+  // Profit & Volume
   {
     id: 'first_win',
     name: 'First Blood',
@@ -67,7 +70,6 @@ export const ACHIEVEMENT_DEFINITIONS: AchievementDefinition[] = [
     unit: 'MTTs',
     getValue: (stats) => stats.totalTournaments,
   },
-  // Profit & Bankroll
   {
     id: 'profit_1k',
     name: '1K Club',
@@ -143,14 +145,24 @@ export const ACHIEVEMENT_DEFINITIONS: AchievementDefinition[] = [
   {
     id: 'roi_king',
     name: 'ROI King',
-    description: 'Maintain >25% ROI over at least 50 MTTs',
+    description: 'Maintain ≥25% ROI over at least 50 MTTs',
     category: 'consistency',
     icon: 'Award',
     target: 50,
     unit: 'MTTs @ 25%+ ROI',
-    getValue: (stats) => (stats.roi >= 25 ? stats.totalTournaments : Math.min(stats.totalTournaments, 25)),
+    getValue: (stats) => {
+      if (stats.roi <= 0 || stats.totalTournaments <= 0) return 0;
+      if (stats.roi >= 25) return stats.totalTournaments;
+      return Math.min(stats.totalTournaments, Math.floor((stats.roi / 25) * 49));
+    },
   },
 ];
+
+// Concurrency locks to prevent duplicate goal/achievement DB writes & auto-share spam
+const pendingGoalUpdates = new Set<string>();
+const pendingAchievementUnlocks = new Set<string>();
+let activeEvalPromise: Promise<void> | null = null;
+let evalQueued = false;
 
 interface GoalsState {
   goals: Goal[];
@@ -158,13 +170,13 @@ interface GoalsState {
 }
 
 interface GoalsActions {
-  addGoal: (goal: Omit<Goal, 'id' | 'createdAt'>) => Promise<void>;
+  addGoal: (goal: Omit<Goal, 'id' | 'createdAt' | 'completedAt'>) => Promise<void>;
   updateGoal: (id: string, updates: Partial<Goal>) => Promise<void>;
   deleteGoal: (id: string) => Promise<void>;
   setGoals: (goals: Goal[]) => void;
   setAchievements: (achievements: Achievement[]) => void;
   updateProgress: (id: string, value: number, options?: { sampleMet?: boolean }) => Promise<void>;
-  checkAchievements: (stats: PlayerStats, playableBankroll?: number) => void;
+  checkAchievements: (stats: PlayerStats) => Promise<void>;
   evaluateActiveGoals: (sessionsOverride?: Session[]) => Promise<void>;
 }
 
@@ -180,9 +192,11 @@ export const useGoalsStore = create<GoalsStore>()((set, get) => ({
 
     try {
       const newGoal = await goalsService.createGoal(userId, goal);
+      if (useProfileStore.getState().profile?.id !== userId) return;
+
       set((state) => ({
         goals: [newGoal, ...state.goals].sort(
-          (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+          (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
         ),
       }));
       await get().evaluateActiveGoals();
@@ -193,10 +207,43 @@ export const useGoalsStore = create<GoalsStore>()((set, get) => ({
   },
 
   updateGoal: async (id, updates) => {
+    const existing = get().goals.find((g) => g.id === id);
+    const nextUpdates: Partial<Goal> = { ...updates };
+
+    if (existing) {
+      // Reset progress when changing goal type so stale metric values never trigger false completion
+      if (nextUpdates.type !== undefined && nextUpdates.type !== existing.type) {
+        nextUpdates.currentValue = 0;
+      }
+
+      // Re-open a completed goal ONLY if user explicitly raises its targetValue
+      if (
+        existing.status === 'completed' &&
+        nextUpdates.targetValue !== undefined &&
+        nextUpdates.targetValue > existing.targetValue
+      ) {
+        nextUpdates.status = 'active';
+        nextUpdates.completedAt = null;
+      }
+
+      // Re-open an expired/failed goal if user extends its deadline to today or future
+      if (
+        existing.status === 'failed' &&
+        nextUpdates.deadline !== undefined &&
+        nextUpdates.status === undefined
+      ) {
+        const daysRem = nextUpdates.deadline ? getCalendarDaysRemaining(nextUpdates.deadline) : 1;
+        if (daysRem >= 0) {
+          nextUpdates.status = 'active';
+          nextUpdates.completedAt = null;
+        }
+      }
+    }
+
     try {
-      await goalsService.updateGoal(id, updates);
+      await goalsService.updateGoal(id, nextUpdates);
       set((state) => ({
-        goals: state.goals.map((g) => (g.id === id ? ({ ...g, ...updates } as Goal) : g)),
+        goals: state.goals.map((g) => (g.id === id ? ({ ...g, ...nextUpdates } as Goal) : g)),
       }));
       await get().evaluateActiveGoals();
     } catch (error) {
@@ -221,37 +268,39 @@ export const useGoalsStore = create<GoalsStore>()((set, get) => ({
   setAchievements: (achievements) => set({ achievements }),
 
   updateProgress: async (id, value, options) => {
+    if (pendingGoalUpdates.has(id)) return;
+
     const goal = get().goals.find((g) => g.id === id);
-    if (!goal || goal.status === 'paused') return;
+    if (!goal || goal.status === 'paused' || goal.status === 'completed' || goal.status === 'failed') {
+      return;
+    }
 
     const sampleMet = options?.sampleMet ?? true;
+    const isPastDeadline = Boolean(goal.deadline && getCalendarDaysRemaining(goal.deadline) < 0);
     const targetReached = sampleMet && value >= goal.targetValue;
-    const todayStr = isoToDateInput(new Date().toISOString());
-    const deadlineStr = goal.deadline ? isoToDateInput(goal.deadline) : '';
-    const isPastDeadline = Boolean(deadlineStr && todayStr > deadlineStr);
 
     let newStatus: GoalStatus = goal.status;
-    let completedAt = goal.completedAt;
+    let completedAt: string | null | undefined = goal.completedAt ?? null;
 
-    if (targetReached) {
-      if (goal.status !== 'completed') {
-        newStatus = 'completed';
-        completedAt = new Date().toISOString();
-      }
-    } else if (goal.status === 'completed') {
+    // Never resurrect or complete a live-balance bankroll goal after its deadline has passed
+    if (goal.type === 'bankroll' && isPastDeadline) {
+      newStatus = 'failed';
+      completedAt = null;
+    } else if (targetReached) {
       newStatus = 'completed';
+      completedAt = new Date().toISOString();
     } else if (isPastDeadline) {
       newStatus = 'failed';
-      completedAt = undefined;
+      completedAt = null;
     } else {
       newStatus = 'active';
-      completedAt = undefined;
+      completedAt = null;
     }
 
     if (
       newStatus === goal.status &&
       value === goal.currentValue &&
-      completedAt === goal.completedAt
+      (completedAt ?? null) === (goal.completedAt ?? null)
     ) {
       return;
     }
@@ -262,14 +311,32 @@ export const useGoalsStore = create<GoalsStore>()((set, get) => ({
       completedAt,
     };
 
+    const targetUserId = useProfileStore.getState().profile?.id;
+    pendingGoalUpdates.add(id);
+
     try {
       await goalsService.updateGoal(id, updates);
 
-      // Auto-share to social ONLY when transitioning to completed and NOT in Demo Mode
-      if (newStatus === 'completed' && goal.status !== 'completed') {
+      if (targetUserId && useProfileStore.getState().profile?.id !== targetUserId) {
+        return;
+      }
+
+      // Commit Zustand state BEFORE auto-sharing so concurrent callers cannot double-share
+      set((state) => ({
+        goals: state.goals.map((g) => (g.id === id ? ({ ...g, ...updates } as Goal) : g)),
+      }));
+
+      // Auto-share ONLY when transitioning to completed AND user has cleared Demo Mode
+      if (newStatus === 'completed') {
         const profile = useProfileStore.getState().profile;
-        if (profile && profile.privacy?.autoShareGoals && profile.demoStatus !== 'active') {
-          const isItalian = profile.preferences?.locale === 'it';
+        if (profile && profile.privacy?.autoShareGoals && profile.demoStatus === 'cleared') {
+          const settings = useSettingsStore.getState().settings;
+          const locale = settings?.locale || 'en';
+          const currency = settings?.currency || profile.displayCurrency || 'EUR';
+          const isItalian = locale === 'it';
+          const canShareMonetary =
+            (goal.type !== 'profit' && goal.type !== 'bankroll') ||
+            Boolean(profile.privacy?.showProfit);
           await useSocialStore
             .getState()
             .addPost({
@@ -278,148 +345,196 @@ export const useGoalsStore = create<GoalsStore>()((set, get) => ({
               content: isItalian
                 ? `🎯 Ho appena completato il mio obiettivo: "${goal.title}"! Il lavoro paga sempre.`
                 : `🎯 I just crushed my goal: "${goal.title}"! Hard work pays off.`,
-              data: { goalId: goal.id, goalTitle: goal.title, target: goal.targetValue },
+              data: {
+                goalId: goal.id,
+                goalTitle: goal.title,
+                goalType: goal.type,
+                currency,
+                ...(canShareMonetary ? { target: goal.targetValue } : {}),
+              },
               isPublic: true,
             })
             .catch(console.error);
         }
       }
-
-      set((state) => ({
-        goals: state.goals.map((g) => (g.id === id ? ({ ...g, ...updates } as Goal) : g)),
-      }));
     } catch (error) {
       console.error('Failed to update progress:', error);
       throw error;
+    } finally {
+      pendingGoalUpdates.delete(id);
     }
   },
 
   evaluateActiveGoals: async (sessionsOverride?: Session[]) => {
-    try {
-      const { goals, updateProgress } = get();
-      const evaluableGoals = goals.filter((g) => g.status !== 'paused' && g.status !== 'completed');
-      if (evaluableGoals.length === 0) return;
-
-      let allSessions = sessionsOverride;
-      const { useSessionStore } = await import('./session-store');
-      const { useBankrollStore } = await import('./bankroll-store');
-
-      if (!allSessions) {
-        allSessions = useSessionStore.getState().sessions;
-      }
-      const getStatsFn = useSessionStore.getState().getStats;
-      const playableBankroll = useBankrollStore.getState().getTotalBankroll(true);
-
-      for (const goal of evaluableGoals) {
-        const startDay = goal.createdAt ? isoToDateInput(goal.createdAt) : '2020-01-01';
-        const endDay = goal.deadline ? isoToDateInput(goal.deadline) : '';
-
-        const relevantSessions = allSessions.filter((s) => {
-          const sDay = isoToDateInput(s.date);
-          if (sDay < startDay) return false;
-          if (endDay && sDay > endDay) return false;
-          return true;
-        });
-        const goalStats = getStatsFn(relevantSessions);
-
-        let newValue = goal.currentValue;
-        let sampleMet = true;
-
-        switch (goal.type) {
-          case 'profit':
-            newValue = Math.round(goalStats.totalProfit * 100) / 100;
-            break;
-          case 'volume':
-            newValue = goalStats.totalTournaments;
-            break;
-          case 'roi':
-            newValue = Math.round(goalStats.roi * 10) / 10;
-            sampleMet = goalStats.totalTournaments >= 10;
-            break;
-          case 'time':
-            newValue = Math.round((goalStats.totalHoursPlayed || 0) * 10) / 10;
-            break;
-          case 'bankroll':
-            newValue = Math.round(playableBankroll * 100) / 100;
-            break;
-          case 'custom':
-            newValue = goal.currentValue;
-            break;
-        }
-
-        if (typeof newValue !== 'number' || isNaN(newValue) || !isFinite(newValue)) {
-          newValue = 0;
-        }
-
-        await updateProgress(goal.id, newValue, { sampleMet });
-      }
-    } catch (error) {
-      console.error('Failed to evaluate active goals:', error);
+    if (activeEvalPromise) {
+      evalQueued = true;
+      return activeEvalPromise;
     }
+
+    const run = async () => {
+      try {
+        const { goals, updateProgress } = get();
+        // Only evaluate active goals (paused, completed, and expired failed goals are never auto-mutated)
+        const evaluableGoals = goals.filter((g) => g.status === 'active');
+        if (evaluableGoals.length === 0) return;
+
+        const { useSessionStore } = await import('./session-store');
+        const { useBankrollStore } = await import('./bankroll-store');
+
+        const allSessions = sessionsOverride ?? useSessionStore.getState().sessions;
+        const getStatsFn = useSessionStore.getState().getStats;
+        const playableBankroll = useBankrollStore.getState().getTotalBankroll(true);
+
+        for (const goal of evaluableGoals) {
+          const startDay = goal.createdAt ? isoToDateInput(goal.createdAt) : '2020-01-01';
+          const endDay = goal.deadline ? isoToDateInput(goal.deadline) : '';
+
+          const relevantSessions = allSessions.filter((s) => {
+            const sDay = isoToDateInput(s.date);
+            if (sDay < startDay) return false;
+            if (endDay && sDay > endDay) return false;
+            return true;
+          });
+          const goalStats = getStatsFn(relevantSessions);
+
+          let newValue = goal.currentValue;
+          let sampleMet = true;
+
+          switch (goal.type) {
+            case 'profit':
+              newValue = Math.round(goalStats.totalProfit * 100) / 100;
+              break;
+            case 'volume':
+              newValue = goalStats.totalTournaments;
+              break;
+            case 'roi':
+              newValue = Math.round(goalStats.roi * 10) / 10;
+              sampleMet = goalStats.totalTournaments >= 10;
+              break;
+            case 'time':
+              newValue = Math.round((goalStats.totalHoursPlayed || 0) * 10) / 10;
+              break;
+            case 'bankroll':
+              newValue = Math.round(playableBankroll * 100) / 100;
+              break;
+            case 'custom':
+              newValue = goal.currentValue;
+              break;
+          }
+
+          if (typeof newValue !== 'number' || !Number.isFinite(newValue)) {
+            newValue = 0;
+          }
+
+          await updateProgress(goal.id, newValue, { sampleMet });
+        }
+      } catch (error) {
+        console.error('Failed to evaluate active goals:', error);
+      }
+    };
+
+    activeEvalPromise = run().finally(() => {
+      activeEvalPromise = null;
+      if (evalQueued) {
+        evalQueued = false;
+        void get().evaluateActiveGoals();
+      }
+    });
+
+    return activeEvalPromise;
   },
 
-  checkAchievements: (stats: PlayerStats, playableBankroll = 0) => {
+  /**
+   * Monotonically unlocks newly earned trophies via `unlock_user_achievements` RPC.
+   * Never revokes already-earned trophies during downswings.
+   */
+  checkAchievements: async (stats: PlayerStats) => {
+    const profile = useProfileStore.getState().profile;
+    if (!profile?.id) return;
+
     const { achievements } = get();
-    const existingById = new Map(achievements.map((a) => [a.id, a]));
-    const nextAchievements: Achievement[] = [];
+    const existingIds = new Set<string>([
+      ...achievements.map((a) => a.id),
+      ...(profile.achievements || []),
+    ]);
+
     const newlyUnlockedDefs: AchievementDefinition[] = [];
-    const nowIso = new Date().toISOString();
 
     for (const def of ACHIEVEMENT_DEFINITIONS) {
-      const currentVal = def.getValue(stats, playableBankroll);
+      if (existingIds.has(def.id) || pendingAchievementUnlocks.has(def.id)) continue;
+
+      const currentVal = def.getValue(stats);
       const isUnlocked =
         def.id === 'roi_king'
           ? stats.totalTournaments >= 50 && stats.roi >= 25
           : currentVal >= def.target;
 
       if (isUnlocked) {
-        const prev = existingById.get(def.id);
-        if (prev) {
-          nextAchievements.push(prev);
-        } else {
-          nextAchievements.push({ id: def.id, unlockedAt: nowIso });
-          newlyUnlockedDefs.push(def);
-        }
+        newlyUnlockedDefs.push(def);
       }
     }
 
-    const changed =
-      nextAchievements.length !== achievements.length ||
-      nextAchievements.some((a, idx) => a.id !== achievements[idx]?.id);
+    if (newlyUnlockedDefs.length === 0) return;
 
-    if (changed) {
+    const targetUserId = profile.id;
+    const newIds = newlyUnlockedDefs.map((d) => d.id);
+    newIds.forEach((id) => pendingAchievementUnlocks.add(id));
+
+    try {
+      const { achievements: serverIds, achievementDates } =
+        await profileService.unlockAchievements(newIds);
+
+      if (useProfileStore.getState().profile?.id !== targetUserId) return;
+
+      const nowIso = new Date().toISOString();
+      const mergedIds = Array.from(new Set([...existingIds, ...serverIds, ...newIds]));
+      const existingDateMap = new Map(achievements.map((a) => [a.id, a.unlockedAt]));
+
+      const nextAchievements: Achievement[] = mergedIds.map((id) => ({
+        id,
+        unlockedAt: achievementDates[id] || existingDateMap.get(id) || nowIso,
+      }));
+
       set({ achievements: nextAchievements });
 
-      const profile = useProfileStore.getState().profile;
-      if (profile) {
-        const achievementIds = nextAchievements.map((a) => a.id);
-        useProfileStore
-          .getState()
-          .updateProfile(profile.id, { achievements: achievementIds })
-          .catch(console.error);
+      const latestProfile = useProfileStore.getState().profile;
+      if (latestProfile && latestProfile.id === targetUserId) {
+        useProfileStore.getState().setupProfile({
+          ...latestProfile,
+          achievements: mergedIds,
+          achievementDates: {
+            ...(latestProfile.achievementDates || {}),
+            ...achievementDates,
+          },
+        });
       }
 
-      if (
-        newlyUnlockedDefs.length > 0 &&
-        profile &&
-        profile.privacy?.autoShareGoals &&
-        profile.demoStatus !== 'active'
-      ) {
-        const isItalian = profile.preferences?.locale === 'it';
-        newlyUnlockedDefs.forEach((def) => {
-          useSocialStore
+      if (latestProfile?.privacy?.autoShareGoals && latestProfile.demoStatus === 'cleared') {
+        const locale = useSettingsStore.getState().settings?.locale || 'en';
+        const isItalian = locale === 'it';
+        const localizedList = getTranslations(locale).goals.achievementList;
+
+        for (const def of newlyUnlockedDefs) {
+          const loc = localizedList[def.id as keyof typeof localizedList];
+          const title = loc?.name || def.name;
+          const desc = loc?.description || def.description;
+          await useSocialStore
             .getState()
             .addPost({
-              authorId: profile.id,
+              authorId: targetUserId,
               type: 'milestone',
               content: isItalian
-                ? `🏆 Ho appena sbloccato il badge "${def.name}"! ${def.description}.`
-                : `🏆 I just unlocked the "${def.name}" achievement! ${def.description}.`,
+                ? `🏆 Ho appena sbloccato il trofeo "${title}"! ${desc}.`
+                : `🏆 I just unlocked the "${title}" achievement! ${desc}.`,
               isPublic: true,
             })
             .catch(console.error);
-        });
+        }
       }
+    } catch (error) {
+      console.error('Failed to persist unlocked achievements:', error);
+    } finally {
+      newIds.forEach((id) => pendingAchievementUnlocks.delete(id));
     }
   },
 }));

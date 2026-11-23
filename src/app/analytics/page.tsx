@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useMemo } from 'react';
+import Link from 'next/link';
 import {
   Chart as ChartJS,
   CategoryScale,
@@ -23,6 +24,7 @@ import {
   Clock,
   ShieldAlert,
   Flame,
+  Plus,
 } from 'lucide-react';
 import { Tooltip as UITooltip } from '@/components/ui/Tooltip';
 import { useSessionStore } from '@/stores/session-store';
@@ -35,21 +37,23 @@ import {
   formatNumber,
   getSessionProfit,
   getSessionBuyIn,
+  getProfitClass,
   filterSessionsByTime,
-  platformLabels,
+  getPlatformLabel,
   isSessionProfitable,
   isoToDateInput,
   sortSessionsAsc,
   formatChartDayLabel,
   buildPlayableBankrollCurve,
 } from '@/lib/utils';
-import { parseISO } from 'date-fns';
 import type { TimeFilter, Platform } from '@/types';
 import styles from './page.module.css';
 
 const Line = dynamic(() => import('react-chartjs-2').then((mod) => mod.Line), { ssr: false });
 const Bar = dynamic(() => import('react-chartjs-2').then((mod) => mod.Bar), { ssr: false });
-const Doughnut = dynamic(() => import('react-chartjs-2').then((mod) => mod.Doughnut), { ssr: false });
+const Doughnut = dynamic(() => import('react-chartjs-2').then((mod) => mod.Doughnut), {
+  ssr: false,
+});
 
 ChartJS.register(
   CategoryScale,
@@ -60,7 +64,7 @@ ChartJS.register(
   ArcElement,
   Tooltip,
   Legend,
-  Filler
+  Filler,
 );
 
 const TIME_FILTER_IDS: TimeFilter[] = ['7d', '30d', '90d', '1y', 'all'];
@@ -78,10 +82,11 @@ export default function AnalyticsPage() {
   const currency = settings?.currency || 'EUR';
   const sym = currency === 'USD' ? '$' : currency === 'GBP' ? '£' : '€';
   const [filter, setFilter] = useState<TimeFilter>('all');
+  const [showAllMonths, setShowAllMonths] = useState(false);
 
   const timeFilters = useMemo(
     () => TIME_FILTER_IDS.map((id) => ({ id, label: t.time[id] })),
-    [t.time]
+    [t.time],
   );
 
   const filtered = useMemo(() => filterSessionsByTime(sessions, filter), [sessions, filter]);
@@ -104,7 +109,7 @@ export default function AnalyticsPage() {
       if (dd > maxDrawdown) maxDrawdown = dd;
     });
 
-    const currentDrawdown = Math.max(0, peak - running);
+    const currentDrawdown = Math.max(0, Math.round((peak - running) * 100) / 100);
     const currentDrawdownAbis = stats.avgBuyIn > 0 ? currentDrawdown / stats.avgBuyIn : 0;
     const maxDrawdownAbis = stats.avgBuyIn > 0 ? maxDrawdown / stats.avgBuyIn : 0;
     const totalHours = filtered.reduce((sum, s) => sum + s.duration / 60, 0);
@@ -112,13 +117,12 @@ export default function AnalyticsPage() {
     const mttsPerHour = totalHours > 0 ? stats.totalTournaments / totalHours : 0;
 
     return {
-      peak,
+      peak: Math.round(peak * 100) / 100,
       currentDrawdown,
       currentDrawdownAbis,
-      maxDrawdown,
+      maxDrawdown: Math.round(maxDrawdown * 100) / 100,
       maxDrawdownAbis,
       worstSession,
-      totalHours,
       totalCashes,
       mttsPerHour,
     };
@@ -133,14 +137,27 @@ export default function AnalyticsPage() {
           ? `${stats.currentStreak}`
           : '0';
 
+    const drawdownStatusStr =
+      deepMetrics.currentDrawdown > 0
+        ? `${t.analytics.currentDd}: -${formatCurrency(deepMetrics.currentDrawdown, currency)} (${deepMetrics.currentDrawdownAbis.toFixed(0)}x)`
+        : t.analytics.nowAtPeak;
+
+    const drawdownValue =
+      deepMetrics.maxDrawdown > 0
+        ? `-${formatCurrency(deepMetrics.maxDrawdown, currency)} (${deepMetrics.maxDrawdownAbis.toFixed(0)}x ABI · ${drawdownStatusStr})`
+        : t.analytics.atPeak;
+
+    const bestWinStr =
+      stats.biggestWin > 0 ? formatCurrency(stats.biggestWin, currency, true) : '—';
+
     return [
       {
         key: 'profit',
         label: t.analytics.totalProfit,
-        value: `${formatCurrency(stats.totalProfit, currency, true)} (${stats.winRate.toFixed(0)}% W)`,
+        value: `${formatCurrency(stats.totalProfit, currency, true)} (${stats.winRate.toFixed(0)}% ${t.analytics.winShort})`,
         tooltip: t.tooltips.totalProfit,
         icon: <DollarSign size={18} />,
-        color: stats.totalProfit >= 0 ? 'green' : 'red',
+        color: stats.totalProfit > 0 ? 'green' : stats.totalProfit < 0 ? 'red' : 'blue',
       },
       {
         key: 'roi',
@@ -161,7 +178,7 @@ export default function AnalyticsPage() {
       {
         key: 'volume',
         label: t.analytics.volume,
-        value: `${formatNumber(stats.totalTournaments)} MTT (${stats.totalSessions}s)`,
+        value: `${formatNumber(stats.totalTournaments, 0, locale)} MTT (${formatNumber(stats.totalSessions, 0, locale)})`,
         tooltip: t.tooltips.volume,
         icon: <BarChart3 size={18} />,
         color: 'gold',
@@ -180,36 +197,31 @@ export default function AnalyticsPage() {
         value: `${formatCurrency(stats.hourlyRate, currency, true)}/h (${deepMetrics.mttsPerHour.toFixed(1)} MTT/h)`,
         tooltip: t.tooltips.hourlyRate,
         icon: <Clock size={18} />,
-        color: stats.hourlyRate >= 0 ? 'green' : 'red',
+        color: stats.hourlyRate > 0 ? 'green' : stats.hourlyRate < 0 ? 'red' : 'blue',
       },
       {
         key: 'drawdown',
         label: `${t.analytics.maxDrawdown} / DD`,
-        value:
-          deepMetrics.maxDrawdown > 0
-            ? `-${formatCurrency(deepMetrics.maxDrawdown, currency)} (${deepMetrics.maxDrawdownAbis.toFixed(0)}x ABI)`
-            : t.analytics.atPeak,
-        tooltip: t.tooltips.variance,
+        value: drawdownValue,
+        tooltip: `${t.tooltips.variance} (ATH: ${formatCurrency(deepMetrics.peak, currency, true)})`,
         icon: <ShieldAlert size={18} />,
-        color: deepMetrics.currentDrawdown > 0 ? 'red' : 'green',
+        color: deepMetrics.maxDrawdown > 0 ? 'red' : 'green',
       },
       {
         key: 'extremes',
         label: `${t.analytics.biggestWin} / ${t.analytics.currentStreak}`,
-        value: `${formatCurrency(stats.biggestWin, currency, true)} · ${streakStr}`,
+        value: `${bestWinStr} · ${streakStr}`,
         tooltip: `${t.analytics.worstSession}: ${formatCurrency(deepMetrics.worstSession, currency, true)}`,
         icon: <Flame size={18} />,
-        color: stats.currentStreak < 0 ? 'red' : 'gold',
+        color: stats.biggestWin > 0 ? 'gold' : stats.currentStreak < 0 ? 'red' : 'blue',
       },
     ];
-  }, [stats, t, currency, deepMetrics]);
+  }, [stats, t, currency, locale, deepMetrics]);
 
-  // --- 1A: Cumulative Net Profit Over Time ---
+  // --- 1A: Cumulative Net Profit Over Time (Downsampled for >365 active days) ---
   const cumulativeChart = useMemo(() => {
     const sorted = sortSessionsAsc(filtered);
     let runningProfit = 0;
-    const labels: string[] = ['Start'];
-    const data: number[] = [0];
 
     const profitByDay = new Map<string, number>();
     sorted.forEach((s) => {
@@ -222,11 +234,61 @@ export default function AnalyticsPage() {
       sortedDays.length > 1 &&
       sortedDays[0][0].slice(0, 4) !== sortedDays[sortedDays.length - 1][0].slice(0, 4);
 
-    sortedDays.forEach(([dateStr, dailyProfit]) => {
+    const dailyPoints: { dateStr: string; profit: number }[] = [];
+    for (let i = 0; i < sortedDays.length; i++) {
+      const [dateStr, dailyProfit] = sortedDays[i];
       runningProfit = Math.round((runningProfit + dailyProfit) * 100) / 100;
-      labels.push(formatChartDayLabel(dateStr, includeYear));
-      data.push(runningProfit);
-    });
+      dailyPoints.push({ dateStr, profit: runningProfit });
+    }
+
+    let sampledPoints = dailyPoints;
+    if (dailyPoints.length > 365) {
+      const bucketCount = 180;
+      const innerLen = dailyPoints.length - 2;
+      const bucketSize = innerLen / bucketCount;
+      const sampled: typeof dailyPoints = [dailyPoints[0]];
+
+      for (let b = 0; b < bucketCount; b++) {
+        const bStart = 1 + Math.floor(b * bucketSize);
+        const bEnd = Math.min(dailyPoints.length - 2, Math.floor((b + 1) * bucketSize));
+        if (bStart > bEnd) continue;
+
+        let minIdx = bStart;
+        let maxIdx = bStart;
+        let minVal = dailyPoints[bStart].profit;
+        let maxVal = minVal;
+
+        for (let i = bStart + 1; i <= bEnd; i++) {
+          const v = dailyPoints[i].profit;
+          if (v < minVal) {
+            minVal = v;
+            minIdx = i;
+          }
+          if (v > maxVal) {
+            maxVal = v;
+            maxIdx = i;
+          }
+        }
+
+        if (minIdx === maxIdx) {
+          sampled.push(dailyPoints[minIdx]);
+        } else if (minIdx < maxIdx) {
+          sampled.push(dailyPoints[minIdx], dailyPoints[maxIdx]);
+        } else {
+          sampled.push(dailyPoints[maxIdx], dailyPoints[minIdx]);
+        }
+      }
+
+      sampled.push(dailyPoints[dailyPoints.length - 1]);
+      sampledPoints = sampled;
+    }
+
+    const labels: string[] = [t.analytics.startLabel];
+    const data: number[] = [0];
+    for (let i = 0; i < sampledPoints.length; i++) {
+      labels.push(formatChartDayLabel(sampledPoints[i].dateStr, includeYear));
+      data.push(sampledPoints[i].profit);
+    }
 
     const isPositive = runningProfit >= 0;
     const color = isPositive ? '#00e599' : '#ff3b5c';
@@ -260,9 +322,9 @@ export default function AnalyticsPage() {
         },
       ],
     };
-  }, [filtered]);
+  }, [filtered, t.analytics.startLabel]);
 
-  // --- 1B: Playable Bankroll Over Time (Anchored at Window Start & Today) ---
+  // --- 1B: Playable Bankroll Over Time ---
   const bankrollChart = useMemo(() => {
     const curve = buildPlayableBankrollCurve(accounts, transactions, filter);
 
@@ -296,31 +358,46 @@ export default function AnalyticsPage() {
     };
   }, [transactions, filter, accounts]);
 
-  // --- 2A: Rolling Cumulative ROI % & Session ABI Over Time (Replaces misleading ROI by Buy-In Level) ---
+  // --- 2A: Rolling Cumulative ROI % & Session ABI Over Time (Downsampled for >150 sessions) ---
   const rollingRoiAbiChart = useMemo(() => {
     const sorted = sortSessionsAsc(filtered);
     let cumProfit = 0;
     let cumBuyIns = 0;
-
-    const labels: string[] = [];
-    const rollingRois: number[] = [];
-    const sessionAbis: number[] = [];
 
     const includeYear =
       sorted.length > 1 &&
       isoToDateInput(sorted[0].date).slice(0, 4) !==
         isoToDateInput(sorted[sorted.length - 1].date).slice(0, 4);
 
-    sorted.forEach((s, idx) => {
+    const allPoints: { label: string; roi: number; abi: number }[] = [];
+    for (let idx = 0; idx < sorted.length; idx++) {
+      const s = sorted[idx];
       cumProfit += getSessionProfit(s);
       cumBuyIns += s.totalBuyIns;
-      const roi = cumBuyIns > 0 ? Math.round(((cumProfit / cumBuyIns) * 100) * 10) / 10 : 0;
+      const roi = cumBuyIns > 0 ? Math.round((cumProfit / cumBuyIns) * 100 * 10) / 10 : 0;
       const abi = Math.round(getSessionBuyIn(s) * 100) / 100;
       const dateStr = isoToDateInput(s.date);
-      labels.push(`#${idx + 1} (${formatChartDayLabel(dateStr, includeYear)})`);
-      rollingRois.push(roi);
-      sessionAbis.push(abi);
-    });
+      allPoints.push({
+        label: `#${idx + 1} (${formatChartDayLabel(dateStr, includeYear)})`,
+        roi,
+        abi,
+      });
+    }
+
+    let points = allPoints;
+    if (allPoints.length > 150) {
+      const targetCount = 120;
+      const step = (allPoints.length - 1) / (targetCount - 1);
+      const sampled: typeof allPoints = [];
+      for (let i = 0; i < targetCount; i++) {
+        sampled.push(allPoints[Math.round(i * step)]);
+      }
+      points = sampled;
+    }
+
+    const labels = points.map((p) => p.label);
+    const rollingRois = points.map((p) => p.roi);
+    const sessionAbis = points.map((p) => p.abi);
 
     return {
       labels,
@@ -333,7 +410,7 @@ export default function AnalyticsPage() {
           backgroundColor: 'rgba(0, 229, 153, 0.14)',
           fill: true,
           cubicInterpolationMode: 'monotone' as const,
-          pointRadius: labels.length <= 24 ? 3 : 1,
+          pointRadius: labels.length <= 24 ? 3 : 0,
           pointHoverRadius: 5,
           borderWidth: 2,
         },
@@ -346,7 +423,7 @@ export default function AnalyticsPage() {
           borderDash: [5, 4],
           fill: false,
           cubicInterpolationMode: 'monotone' as const,
-          pointRadius: labels.length <= 24 ? 3 : 1,
+          pointRadius: labels.length <= 24 ? 3 : 0,
           pointHoverRadius: 5,
           borderWidth: 2,
         },
@@ -354,7 +431,7 @@ export default function AnalyticsPage() {
     };
   }, [filtered, t.analytics.rollingRoiLabel, t.analytics.sessionAbiLabel, sym]);
 
-  // --- 2B: Real Net Profit by Poker Room (From Synced Ledger + Single-Room Sessions) ---
+  // --- 2B: Real Net Profit by Poker Room ---
   const roomProfitData = useMemo(() => {
     const filteredSessionIds = new Set(filtered.map((s) => s.id));
     const accountById = new Map(accounts.map((a) => [a.id, a]));
@@ -362,7 +439,6 @@ export default function AnalyticsPage() {
     const profitByRoom = new Map<string, { label: string; profit: number; syncedCount: number }>();
     const sessionsCoveredByLedger = new Set<string>();
 
-    // 1. Exact per-room ledger movements (`session_result` linked to an in-window session)
     transactions.forEach((tx) => {
       if (tx.type !== 'session_result' || !tx.sessionId) return;
       if (!filteredSessionIds.has(tx.sessionId)) return;
@@ -373,9 +449,7 @@ export default function AnalyticsPage() {
 
       const key = acc.platform !== 'other' ? acc.platform : acc.name;
       const label =
-        acc.platform !== 'other'
-          ? platformLabels[acc.platform] || acc.name
-          : acc.name;
+        acc.platform !== 'other' ? getPlatformLabel(acc.platform, locale) : acc.name;
 
       const entry = profitByRoom.get(key) || { label, profit: 0, syncedCount: 0 };
       entry.profit = Math.round((entry.profit + tx.amount) * 100) / 100;
@@ -383,12 +457,11 @@ export default function AnalyticsPage() {
       profitByRoom.set(key, entry);
     });
 
-    // 2. Include unsynced single-room sessions so standalone sessions are also represented accurately
     filtered.forEach((s) => {
       if (sessionsCoveredByLedger.has(s.id)) return;
       if (s.platforms.length === 1) {
         const plat = s.platforms[0];
-        const label = platformLabels[plat] || plat;
+        const label = getPlatformLabel(plat, locale);
         const entry = profitByRoom.get(plat) || { label, profit: 0, syncedCount: 0 };
         entry.profit = Math.round((entry.profit + getSessionProfit(s)) * 100) / 100;
         entry.syncedCount += 1;
@@ -407,7 +480,7 @@ export default function AnalyticsPage() {
           label: t.analytics.roomNetProfitLabel,
           data: sortedRooms.map((r) => r.profit),
           backgroundColor: sortedRooms.map((r) =>
-            r.profit >= 0 ? 'rgba(0, 229, 153, 0.65)' : 'rgba(255, 59, 92, 0.65)'
+            r.profit >= 0 ? 'rgba(0, 229, 153, 0.65)' : 'rgba(255, 59, 92, 0.65)',
           ),
           borderColor: sortedRooms.map((r) => (r.profit >= 0 ? '#00e599' : '#ff3b5c')),
           borderWidth: 1,
@@ -415,7 +488,7 @@ export default function AnalyticsPage() {
         },
       ],
     };
-  }, [filtered, accounts, transactions, t.analytics.roomNetProfitLabel]);
+  }, [filtered, accounts, transactions, t.analytics.roomNetProfitLabel, locale]);
 
   // --- 3A: ROI % & Efficiency by Grind Intensity (MTT/h) ---
   const grindIntensityChart = useMemo(() => {
@@ -423,7 +496,10 @@ export default function AnalyticsPage() {
     const b2 = t.analytics.intensityStandard;
     const b3 = t.analytics.intensityMass;
 
-    const buckets: Record<string, { profit: number; cost: number; sessions: number; mtts: number }> = {
+    const buckets: Record<
+      string,
+      { profit: number; cost: number; sessions: number; mtts: number }
+    > = {
       [b1]: { profit: 0, cost: 0, sessions: 0, mtts: 0 },
       [b2]: { profit: 0, cost: 0, sessions: 0, mtts: 0 },
       [b3]: { profit: 0, cost: 0, sessions: 0, mtts: 0 },
@@ -441,7 +517,7 @@ export default function AnalyticsPage() {
 
     const labels = [b1, b2, b3];
     const rois = labels.map((l) =>
-      buckets[l].cost > 0 ? Math.round(((buckets[l].profit / buckets[l].cost) * 100) * 10) / 10 : 0
+      buckets[l].cost > 0 ? Math.round((buckets[l].profit / buckets[l].cost) * 100 * 10) / 10 : 0,
     );
 
     return {
@@ -454,7 +530,7 @@ export default function AnalyticsPage() {
           label: 'ROI %',
           data: rois,
           backgroundColor: rois.map((r) =>
-            r >= 0 ? 'rgba(0, 210, 255, 0.6)' : 'rgba(255, 59, 92, 0.6)'
+            r >= 0 ? 'rgba(0, 210, 255, 0.6)' : 'rgba(255, 59, 92, 0.6)',
           ),
           borderColor: rois.map((r) => (r >= 0 ? '#00d2ff' : '#ff3b5c')),
           borderWidth: 1,
@@ -462,7 +538,12 @@ export default function AnalyticsPage() {
         },
       ],
     };
-  }, [filtered, t.analytics.intensityFocused, t.analytics.intensityStandard, t.analytics.intensityMass]);
+  }, [
+    filtered,
+    t.analytics.intensityFocused,
+    t.analytics.intensityStandard,
+    t.analytics.intensityMass,
+  ]);
 
   // --- 3B: Session Volume by Platform ---
   const platformChart = useMemo(() => {
@@ -472,9 +553,7 @@ export default function AnalyticsPage() {
         byPlatform[p] = (byPlatform[p] || 0) + 1;
       });
     });
-    const labels = Object.keys(byPlatform).map(
-      (k) => platformLabels[k as Platform] || k
-    );
+    const labels = Object.keys(byPlatform).map((k) => getPlatformLabel(k as Platform, locale));
     return {
       labels,
       datasets: [
@@ -495,19 +574,12 @@ export default function AnalyticsPage() {
         },
       ],
     };
-  }, [filtered]);
+  }, [filtered, locale]);
 
   // --- 4A: Session Results Distribution (Dynamic ABI Multiples) ---
   const resultsDistribution = useMemo(() => {
     const abiUnit = stats.avgBuyIn > 0 ? stats.avgBuyIn : 10;
-    const labels = [
-      '<-20x ABI',
-      '-20..-10x',
-      '-10..0x',
-      '0..+10x',
-      '+10..+30x',
-      '>+30x ABI',
-    ];
+    const labels = ['<-20x ABI', '-20..-10x', '-10..0x', '0..+10x', '+10..+30x', '>+30x ABI'];
     const counts = [0, 0, 0, 0, 0, 0];
 
     filtered.forEach((s) => {
@@ -542,14 +614,15 @@ export default function AnalyticsPage() {
     };
   }, [filtered, stats.avgBuyIn, t.profile.sessions]);
 
-  // --- 4B: Net Profit by Day of Week (Timezone-safe) ---
+  // --- 4B: Net Profit by Day of Week (Timezone-safe via isoToDateInput) ---
   const profitByDayOfWeek = useMemo(() => {
     const days = t.analytics.daysShort;
     const buckets = [0, 0, 0, 0, 0, 0, 0];
 
     filtered.forEach((s) => {
-      const parsed = parseISO(s.date);
-      const dayIndex = isNaN(parsed.getTime()) ? 0 : parsed.getDay();
+      const dayStr = isoToDateInput(s.date);
+      const parsed = new Date(`${dayStr}T12:00:00Z`);
+      const dayIndex = Number.isNaN(parsed.getTime()) ? 0 : parsed.getUTCDay();
       buckets[dayIndex] = Math.round((buckets[dayIndex] + getSessionProfit(s)) * 100) / 100;
     });
 
@@ -560,7 +633,7 @@ export default function AnalyticsPage() {
           label: t.sessions.profit,
           data: buckets,
           backgroundColor: buckets.map((b) =>
-            b >= 0 ? 'rgba(0,229,153,0.6)' : 'rgba(255,59,92,0.6)'
+            b >= 0 ? 'rgba(0,229,153,0.6)' : 'rgba(255,59,92,0.6)',
           ),
           borderColor: buckets.map((b) => (b >= 0 ? '#00e599' : '#ff3b5c')),
           borderWidth: 1,
@@ -571,7 +644,7 @@ export default function AnalyticsPage() {
   }, [filtered, t.analytics.daysShort, t.sessions.profit]);
 
   // --- Monthly Performance Breakdown ---
-  const monthlyPerformance = useMemo(() => {
+  const allMonthlyPerformance = useMemo(() => {
     const byMonth = new Map<
       string,
       { sessions: number; mtts: number; buyIns: number; profit: number; wins: number }
@@ -589,12 +662,11 @@ export default function AnalyticsPage() {
 
     return Array.from(byMonth.entries())
       .sort((a, b) => b[0].localeCompare(a[0]))
-      .slice(0, 12)
       .map(([month, data]) => ({
         month,
         label: new Date(`${month}-15T12:00:00Z`).toLocaleDateString(
           locale === 'it' ? 'it-IT' : 'en-US',
-          { month: 'short', year: 'numeric' }
+          { month: 'short', year: 'numeric' },
         ),
         ...data,
         roi: data.buyIns > 0 ? (data.profit / data.buyIns) * 100 : 0,
@@ -602,129 +674,205 @@ export default function AnalyticsPage() {
       }));
   }, [filtered, locale]);
 
-  // Shared Chart Options
-  const currencyLineOptions = {
-    responsive: true,
-    maintainAspectRatio: false,
-    plugins: {
-      legend: { display: false },
-      tooltip: {
-        backgroundColor: '#0c111e',
-        titleColor: '#f0f6fc',
-        bodyColor: '#8b9bb4',
-        padding: 12,
-        displayColors: false,
-        callbacks: {
-          // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          label: (ctx: any) => formatCurrency(Number(ctx.raw || 0), currency, true),
-        },
-      },
-    },
-    scales: {
-      x: {
-        grid: { color: 'rgba(255,255,255,0.04)' },
-        ticks: { color: '#64748b', maxTicksLimit: 12, maxRotation: 45 },
-      },
-      y: {
-        grid: { color: 'rgba(255,255,255,0.04)' },
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        ticks: { color: '#64748b', callback: (v: any) => `${sym}${v}` },
-      },
-    },
-  };
+  const monthlyPerformance = useMemo(
+    () => (showAllMonths ? allMonthlyPerformance : allMonthlyPerformance.slice(0, 12)),
+    [allMonthlyPerformance, showAllMonths],
+  );
 
-  const dualRoiAbiOptions = {
-    responsive: true,
-    maintainAspectRatio: false,
-    interaction: { mode: 'index' as const, intersect: false },
-    plugins: {
-      legend: {
-        display: true,
-        position: 'top' as const,
-        labels: { color: '#94a3b8', usePointStyle: true, boxWidth: 8, font: { size: 11 } },
-      },
-      tooltip: {
-        backgroundColor: '#0c111e',
-        titleColor: '#f0f6fc',
-        bodyColor: '#cbd5e1',
-        padding: 12,
-        callbacks: {
-          // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          label: (ctx: any) => {
-            if (ctx.dataset.yAxisID === 'yRoi') {
-              return `${t.analytics.rollingRoiLabel}: ${formatPercent(Number(ctx.raw || 0), 1)}`;
-            }
-            return `${t.analytics.sessionAbiLabel}: ${formatCurrency(Number(ctx.raw || 0), currency)}`;
+  // Memoized Chart Options
+  const currencyLineOptions = useMemo(
+    () => ({
+      responsive: true,
+      maintainAspectRatio: false,
+      plugins: {
+        legend: { display: false },
+        tooltip: {
+          backgroundColor: '#0c111e',
+          titleColor: '#f0f6fc',
+          bodyColor: '#8b9bb4',
+          padding: 12,
+          displayColors: false,
+          callbacks: {
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            label: (ctx: any) => formatCurrency(Number(ctx.raw || 0), currency, true),
           },
         },
       },
-    },
-    scales: {
-      x: {
-        grid: { color: 'rgba(255,255,255,0.04)' },
-        ticks: { color: '#64748b', maxTicksLimit: 10, maxRotation: 35 },
-      },
-      yRoi: {
-        type: 'linear' as const,
-        position: 'left' as const,
-        grid: { color: 'rgba(255,255,255,0.04)' },
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        ticks: { color: '#00e599', callback: (v: any) => `${v}%` },
-      },
-      yAbi: {
-        type: 'linear' as const,
-        position: 'right' as const,
-        grid: { drawOnChartArea: false },
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        ticks: { color: '#9d5cff', callback: (v: any) => `${sym}${v}` },
-      },
-    },
-  };
-
-  const percentBarOptions = {
-    ...currencyLineOptions,
-    plugins: {
-      ...currencyLineOptions.plugins,
-      tooltip: {
-        ...currencyLineOptions.plugins.tooltip,
-        callbacks: {
-          // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          label: (ctx: any) => `ROI: ${formatPercent(Number(ctx.raw || 0), 1)}`,
+      scales: {
+        x: {
+          grid: { color: 'rgba(255,255,255,0.04)' },
+          ticks: { color: '#64748b', maxTicksLimit: 12, maxRotation: 45 },
+        },
+        y: {
+          grid: { color: 'rgba(255,255,255,0.04)' },
+          ticks: {
+            color: '#64748b',
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            callback: (v: any) => {
+              const num = Number(v || 0);
+              return formatCurrency(num, currency, false, {
+                showDecimals: Number.isInteger(num) ? false : undefined,
+              });
+            },
+          },
         },
       },
-    },
-    scales: {
-      ...currencyLineOptions.scales,
-      y: {
-        ...currencyLineOptions.scales.y,
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        ticks: { color: '#64748b', callback: (v: any) => `${v}%` },
-      },
-    },
-  };
+    }),
+    [currency],
+  );
 
-  const histOptions = {
-    ...currencyLineOptions,
-    plugins: {
-      ...currencyLineOptions.plugins,
-      tooltip: {
-        ...currencyLineOptions.plugins.tooltip,
-        callbacks: {
-          // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          label: (ctx: any) =>
-            `${ctx.raw} ${t.profile.sessions} (1x ABI ≈ ${formatCurrency(resultsDistribution.abiUnit, currency)})`,
+  const bankrollLineOptions = useMemo(
+    () => ({
+      ...currencyLineOptions,
+      plugins: {
+        ...currencyLineOptions.plugins,
+        tooltip: {
+          ...currencyLineOptions.plugins.tooltip,
+          callbacks: {
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            label: (ctx: any) => formatCurrency(Number(ctx.raw || 0), currency, false),
+          },
         },
       },
-    },
-    scales: {
-      ...currencyLineOptions.scales,
-      y: {
-        ...currencyLineOptions.scales.y,
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        ticks: { color: '#64748b', stepSize: 1, callback: (v: any) => v },
+    }),
+    [currencyLineOptions, currency],
+  );
+
+  const dualRoiAbiOptions = useMemo(
+    () => ({
+      responsive: true,
+      maintainAspectRatio: false,
+      interaction: { mode: 'index' as const, intersect: false },
+      plugins: {
+        legend: {
+          display: true,
+          position: 'top' as const,
+          labels: { color: '#94a3b8', usePointStyle: true, boxWidth: 8, font: { size: 11 } },
+        },
+        tooltip: {
+          backgroundColor: '#0c111e',
+          titleColor: '#f0f6fc',
+          bodyColor: '#cbd5e1',
+          padding: 12,
+          callbacks: {
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            label: (ctx: any) => {
+              if (ctx.dataset.yAxisID === 'yRoi') {
+                return `${t.analytics.rollingRoiLabel}: ${formatPercent(Number(ctx.raw || 0), 1)}`;
+              }
+              return `${t.analytics.sessionAbiLabel}: ${formatCurrency(Number(ctx.raw || 0), currency)}`;
+            },
+          },
+        },
       },
-    },
-  };
+      scales: {
+        x: {
+          grid: { color: 'rgba(255,255,255,0.04)' },
+          ticks: { color: '#64748b', maxTicksLimit: 10, maxRotation: 35 },
+        },
+        yRoi: {
+          type: 'linear' as const,
+          position: 'left' as const,
+          grid: { color: 'rgba(255,255,255,0.04)' },
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          ticks: { color: '#00e599', callback: (v: any) => `${v}%` },
+        },
+        yAbi: {
+          type: 'linear' as const,
+          position: 'right' as const,
+          grid: { drawOnChartArea: false },
+          ticks: {
+            color: '#9d5cff',
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            callback: (v: any) => {
+              const num = Number(v || 0);
+              return formatCurrency(num, currency, false, {
+                showDecimals: Number.isInteger(num) ? false : undefined,
+              });
+            },
+          },
+        },
+      },
+    }),
+    [t.analytics.rollingRoiLabel, t.analytics.sessionAbiLabel, currency],
+  );
+
+  const percentBarOptions = useMemo(
+    () => ({
+      ...currencyLineOptions,
+      plugins: {
+        ...currencyLineOptions.plugins,
+        tooltip: {
+          ...currencyLineOptions.plugins.tooltip,
+          callbacks: {
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            label: (ctx: any) => `ROI: ${formatPercent(Number(ctx.raw || 0), 1)}`,
+          },
+        },
+      },
+      scales: {
+        ...currencyLineOptions.scales,
+        y: {
+          ...currencyLineOptions.scales.y,
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          ticks: { color: '#64748b', callback: (v: any) => `${v}%` },
+        },
+      },
+    }),
+    [currencyLineOptions],
+  );
+
+  const histOptions = useMemo(
+    () => ({
+      ...currencyLineOptions,
+      plugins: {
+        ...currencyLineOptions.plugins,
+        tooltip: {
+          ...currencyLineOptions.plugins.tooltip,
+          callbacks: {
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            label: (ctx: any) =>
+              `${ctx.raw} ${t.profile.sessions} (1x ABI ≈ ${formatCurrency(resultsDistribution.abiUnit, currency)})`,
+          },
+        },
+      },
+      scales: {
+        ...currencyLineOptions.scales,
+        y: {
+          ...currencyLineOptions.scales.y,
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          ticks: { color: '#64748b', precision: 0, callback: (v: any) => v },
+        },
+      },
+    }),
+    [currencyLineOptions, t.profile.sessions, resultsDistribution.abiUnit, currency],
+  );
+
+  const platformDoughnutOptions = useMemo(
+    () => ({
+      responsive: true,
+      maintainAspectRatio: false,
+      cutout: '60%',
+      plugins: {
+        legend: {
+          display: true,
+          position: 'bottom' as const,
+          labels: { color: '#94a3b8', padding: 14, usePointStyle: true, font: { size: 12 } },
+        },
+        tooltip: {
+          backgroundColor: '#0c111e',
+          titleColor: '#f0f6fc',
+          bodyColor: '#cbd5e1',
+          padding: 12,
+          callbacks: {
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            label: (ctx: any) => `${ctx.label}: ${ctx.raw} ${t.profile.sessions.toLowerCase()}`,
+          },
+        },
+      },
+    }),
+    [t.profile.sessions],
+  );
 
   if (filtered.length === 0) {
     return (
@@ -735,10 +883,11 @@ export default function AnalyticsPage() {
             {timeFilters.map((tf) => (
               <button
                 key={tf.id}
+                type="button"
                 className={`${styles.filterBtn} ${filter === tf.id ? styles.activeFilter : ''}`}
                 onClick={() => setFilter(tf.id)}
               >
-                {tf.id === 'all' ? t.time.all : tf.label}
+                {tf.label}
               </button>
             ))}
           </div>
@@ -748,12 +897,15 @@ export default function AnalyticsPage() {
             textAlign: 'center',
             padding: 'var(--space-20)',
             color: 'var(--text-muted)',
-            background: 'var(--bg-card)',
+            background: 'var(--bg-glass)',
             border: '1px solid var(--border-primary)',
             borderRadius: 'var(--radius-lg)',
           }}
         >
-          <BarChart3 size={56} style={{ margin: '0 auto var(--space-4)', color: 'var(--accent-blue)' }} />
+          <BarChart3
+            size={56}
+            style={{ margin: '0 auto var(--space-4)', color: 'var(--accent-blue)' }}
+          />
           <h2
             style={{
               color: 'var(--text-primary)',
@@ -763,31 +915,27 @@ export default function AnalyticsPage() {
           >
             {sessions.length === 0
               ? t.analytics.noData
-              : formatMessage('analytics.noSessionsInWindow', { window: filter.toUpperCase() })}
+              : formatMessage('analytics.noSessionsInWindow', { window: t.time[filter] })}
           </h2>
           <p style={{ marginBottom: '16px' }}>
             {sessions.length === 0
               ? t.analytics.playMore
               : formatMessage('analytics.windowHasTotalSessions', { total: sessions.length })}
           </p>
-          {sessions.length > 0 && filter !== 'all' && (
+          {sessions.length === 0 ? (
+            <Link href="/sessions?new=1" className={styles.emptyCtaBtn}>
+              <Plus size={16} />
+              {t.sessions.addSession}
+            </Link>
+          ) : filter !== 'all' ? (
             <button
               type="button"
               onClick={() => setFilter('all')}
-              style={{
-                padding: '10px 18px',
-                borderRadius: 'var(--radius-md)',
-                background: 'var(--gradient-primary)',
-                color: '#fff',
-                fontWeight: 700,
-                fontSize: '13px',
-                border: 'none',
-                cursor: 'pointer',
-              }}
+              className={styles.emptyCtaBtn}
             >
               {formatMessage('analytics.showAllTime', { total: sessions.length })}
             </button>
-          )}
+          ) : null}
         </div>
       </div>
     );
@@ -801,10 +949,11 @@ export default function AnalyticsPage() {
           {timeFilters.map((tf) => (
             <button
               key={tf.id}
+              type="button"
               className={`${styles.filterBtn} ${filter === tf.id ? styles.activeFilter : ''}`}
               onClick={() => setFilter(tf.id)}
             >
-              {tf.id === 'all' ? t.time.all : tf.label}
+              {tf.label}
             </button>
           ))}
         </div>
@@ -846,7 +995,11 @@ export default function AnalyticsPage() {
             <UITooltip content={t.tooltips.bankrollHistory} position="left" />
           </h2>
           <div className={styles.chartWrap}>
-            <Line data={bankrollChart} options={currencyLineOptions} />
+            {bankrollChart.datasets[0].data.length > 0 ? (
+              <Line data={bankrollChart} options={bankrollLineOptions} />
+            ) : (
+              <div className={styles.emptyChartState}>{t.analytics.noRoomsChart}</div>
+            )}
           </div>
         </div>
       </div>
@@ -869,16 +1022,21 @@ export default function AnalyticsPage() {
             <UITooltip content={t.tooltips.roomProfit} position="left" />
           </h3>
           <div className={styles.chartWrap}>
-            <Bar
-              data={{ labels: roomProfitData.labels, datasets: roomProfitData.datasets }}
-              options={currencyLineOptions}
-            />
+            {roomProfitData.labels.length > 0 ? (
+              <Bar
+                data={{ labels: roomProfitData.labels, datasets: roomProfitData.datasets }}
+                options={currencyLineOptions}
+              />
+            ) : (
+              <div className={styles.emptyChartState}>{t.analytics.noRoomProfitChart}</div>
+            )}
           </div>
           {roomProfitData.labels.length > 0 && (
             <div className={styles.bucketCounts}>
               {roomProfitData.labels.map((label, i) => (
                 <span key={label} className={styles.bucketCount}>
-                  {label}: {formatCurrency(roomProfitData.profits[i], currency, true)} ({roomProfitData.counts[i]})
+                  {label}: {formatCurrency(roomProfitData.profits[i], currency, true)} (
+                  {roomProfitData.counts[i]})
                 </span>
               ))}
             </div>
@@ -902,7 +1060,7 @@ export default function AnalyticsPage() {
           <div className={styles.bucketCounts}>
             {grindIntensityChart.labels.map((label, i) => (
               <span key={label} className={styles.bucketCount}>
-                {label}: {grindIntensityChart.mtts[i]} MTT ({grindIntensityChart.sessions[i]}s)
+                {label}: {grindIntensityChart.mtts[i]} MTT ({grindIntensityChart.sessions[i]})
               </span>
             ))}
           </div>
@@ -914,21 +1072,11 @@ export default function AnalyticsPage() {
             <UITooltip content={t.tooltips.platforms} position="left" />
           </h3>
           <div className={styles.chartWrapSmall}>
-            <Doughnut
-              data={platformChart}
-              options={{
-                responsive: true,
-                maintainAspectRatio: false,
-                cutout: '60%',
-                plugins: {
-                  legend: {
-                    display: true,
-                    position: 'bottom' as const,
-                    labels: { color: '#94a3b8', padding: 14, usePointStyle: true, font: { size: 12 } },
-                  },
-                },
-              }}
-            />
+            {platformChart.labels.length > 0 ? (
+              <Doughnut data={platformChart} options={platformDoughnutOptions} />
+            ) : (
+              <div className={styles.emptyChartState}>{t.analytics.noRoomsChart}</div>
+            )}
           </div>
         </div>
       </div>
@@ -963,25 +1111,21 @@ export default function AnalyticsPage() {
             <span>{t.analytics.month}</span>
             <span>{t.analytics.volume}</span>
             <span>{t.sessions.profit} / ROI</span>
-            <span>{t.analytics.winRate}</span>
+            <span className={styles.monthWinRate}>{t.analytics.winRate}</span>
           </div>
           {monthlyPerformance.map((month, i) => (
             <div
               key={month.month}
               className={styles.monthlyRow}
-              style={{ animationDelay: `${i * 40}ms` }}
+              style={{ animationDelay: `${Math.min(i, 12) * 40}ms` }}
             >
               <span className={styles.monthLabel} style={{ textTransform: 'capitalize' }}>
                 {month.label}
               </span>
               <span className={styles.monthSessions}>
-                {month.mtts} MTT ({month.sessions}s)
+                {month.mtts} MTT ({month.sessions})
               </span>
-              <span
-                className={`${styles.monthProfit} ${
-                  month.profit >= 0 ? 'profit-positive' : 'profit-negative'
-                }`}
-              >
+              <span className={`${styles.monthProfit} ${getProfitClass(month.profit)}`}>
                 {formatCurrency(month.profit, currency, true)}{' '}
                 <small style={{ fontWeight: 500, opacity: 0.8 }}>
                   ({formatPercent(month.roi, 1)})
@@ -996,6 +1140,19 @@ export default function AnalyticsPage() {
             </div>
           ))}
         </div>
+        {!showAllMonths && allMonthlyPerformance.length > 12 && (
+          <div style={{ display: 'flex', justifyContent: 'center', marginTop: '12px' }}>
+            <button
+              type="button"
+              className={styles.filterBtn}
+              onClick={() => setShowAllMonths(true)}
+            >
+              {formatMessage('analytics.showAllMonths', {
+                count: allMonthlyPerformance.length,
+              })}
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );

@@ -13,13 +13,11 @@ export default function NotFound() {
     <div className={styles.container}>
       <div className={styles.content}>
         <div className={styles.iconWrap}>
-          <AlertTriangle size={64} className={styles.icon} />
+          <AlertTriangle size={56} className={styles.icon} />
         </div>
         <h1 className={styles.errorCode}>404</h1>
         <h2 className={styles.title}>{t.errors.notFoundTitle}</h2>
-        <p className={styles.description}>
-          {t.errors.notFoundDesc}
-        </p>
+        <p className={styles.description}>{t.errors.notFoundDesc}</p>
         <Link href="/" className={styles.homeBtn}>
           <Home size={18} />
           {t.errors.returnDashboard}

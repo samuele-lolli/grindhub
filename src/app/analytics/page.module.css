@@ -1,4 +1,4 @@
-.timeFilters { display: flex; gap: var(--space-1); }
+.timeFilters { display: flex; gap: var(--space-1); flex-wrap: wrap; }
 .filterBtn { padding: var(--space-2) var(--space-3); border-radius: var(--radius-md); font-size: var(--text-xs); font-weight: var(--font-semibold); color: var(--text-muted); background: transparent; border: 1px solid var(--border-secondary); cursor: pointer; transition: all var(--transition-fast); }
 .filterBtn:hover { color: var(--text-primary); border-color: var(--border-primary); }
 .activeFilter { background: var(--accent-blue-bg); color: var(--accent-blue); border-color: var(--accent-blue); }
@@ -17,13 +17,14 @@
 .cgreen .miniValue { color: var(--accent-green); }
 .cred .miniValue { color: var(--accent-red); }
 
-.chartCardFull { background: var(--bg-glass); backdrop-filter: blur(12px); border: 1px solid var(--border-primary); border-radius: var(--radius-lg); padding: var(--space-5); margin-bottom: var(--space-4); animation: fadeInUp 0.5s ease forwards; opacity: 0; animation-delay: 250ms; }
 .chartsGrid { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-4); margin-bottom: var(--space-4); }
 .chartCard { background: var(--bg-glass); backdrop-filter: blur(12px); border: 1px solid var(--border-primary); border-radius: var(--radius-lg); padding: var(--space-5); animation: fadeInUp 0.5s ease forwards; opacity: 0; animation-delay: 350ms; }
 .chartTitle { font-size: var(--text-sm); font-weight: var(--font-semibold); color: var(--text-secondary); margin-bottom: var(--space-4); }
-.chartWrapLarge { height: 320px; position: relative; }
 .chartWrap { height: 280px; position: relative; }
 .chartWrapSmall { height: 260px; position: relative; display: flex; align-items: center; justify-content: center; }
+.emptyChartState { display: flex; align-items: center; justify-content: center; height: 100%; padding: var(--space-4); text-align: center; color: var(--text-muted); font-size: var(--text-sm); }
+.emptyCtaBtn { display: inline-flex; align-items: center; justify-content: center; gap: var(--space-2); padding: 10px 18px; border-radius: var(--radius-md); background: var(--gradient-primary); color: #fff; font-weight: 700; font-size: 13px; border: none; cursor: pointer; text-decoration: none; transition: all var(--transition-fast); }
+.emptyCtaBtn:hover { transform: translateY(-1px); box-shadow: var(--shadow-glow-blue); color: #fff; }
 
 .bucketCounts { display: flex; flex-wrap: wrap; gap: var(--space-2); margin-top: var(--space-3); padding-top: var(--space-3); border-top: 1px solid var(--border-secondary); }
 .bucketCount { font-size: var(--text-xs); color: var(--text-muted); background: var(--bg-tertiary); padding: 2px 8px; border-radius: var(--radius-full); }
@@ -44,5 +45,6 @@
 
 @media (max-width: 1024px) { .statsGrid { grid-template-columns: repeat(2, 1fr); } .chartsGrid { grid-template-columns: 1fr; } }
 @media (max-width: 768px) { .statsGrid { grid-template-columns: 1fr 1fr; } .monthlyHeader, .monthlyRow { grid-template-columns: 1fr 1fr 1fr; } .monthWinRate { display: none; } }
+@media (max-width: 480px) { .statsGrid { grid-template-columns: 1fr; } }
 
 @keyframes fadeInUp { from { opacity: 0; transform: translateY(15px); } to { opacity: 1; transform: translateY(0); } }

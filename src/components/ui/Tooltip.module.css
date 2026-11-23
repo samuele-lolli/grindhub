@@ -4,8 +4,19 @@
   align-items: center;
   justify-content: center;
   margin-left: 6px;
-  cursor: help;
   vertical-align: middle;
+}
+
+.triggerBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px;
+  background: transparent;
+  border: none;
+  border-radius: var(--radius-full);
+  cursor: help;
+  color: inherit;
 }
 
 .icon {
@@ -13,27 +24,30 @@
   transition: color 0.2s ease, transform 0.2s ease;
 }
 
-.tooltipContainer:hover .icon {
+.tooltipContainer:hover .icon,
+.triggerBtn:focus-visible .icon {
   color: var(--accent-blue);
   transform: scale(1.1);
 }
 
 .tooltip {
   position: absolute;
-  z-index: 50;
+  z-index: var(--z-tooltip);
   width: max-content;
-  max-width: 250px;
-  background: rgba(15, 23, 42, 0.9);
+  max-width: min(250px, 75vw);
+  background: rgba(15, 23, 42, 0.96);
   backdrop-filter: blur(12px);
-  border: 1px solid rgba(255, 255, 255, 0.1);
+  border: 1px solid rgba(255, 255, 255, 0.14);
   padding: 8px 12px;
   border-radius: var(--radius-md);
   font-size: var(--text-xs);
+  font-weight: var(--font-normal);
+  text-transform: none;
+  letter-spacing: normal;
   color: var(--text-primary);
   line-height: 1.5;
   box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.5);
-  animation: fadeIn 0.2s cubic-bezier(0.16, 1, 0.3, 1);
-  pointer-events: none; /* Let clicks pass through if needed */
+  pointer-events: none;
 }
 
 /* Caret/Arrow */
@@ -48,60 +62,53 @@
   bottom: calc(100% + 8px);
   left: 50%;
   transform: translateX(-50%);
+  animation: fadeInTop 0.2s cubic-bezier(0.16, 1, 0.3, 1);
 }
 .top::after {
   top: 100%;
   left: 50%;
   transform: translateX(-50%);
-  border-top-color: rgba(15, 23, 42, 0.9);
+  border-top-color: rgba(15, 23, 42, 0.96);
 }
 
 .bottom {
   top: calc(100% + 8px);
   left: 50%;
   transform: translateX(-50%);
+  animation: fadeInBottom 0.2s cubic-bezier(0.16, 1, 0.3, 1);
 }
 .bottom::after {
   bottom: 100%;
   left: 50%;
   transform: translateX(-50%);
-  border-bottom-color: rgba(15, 23, 42, 0.9);
+  border-bottom-color: rgba(15, 23, 42, 0.96);
 }
 
 .left {
   right: calc(100% + 8px);
   top: 50%;
   transform: translateY(-50%);
+  animation: fadeInLeft 0.2s cubic-bezier(0.16, 1, 0.3, 1);
 }
 .left::after {
   left: 100%;
   top: 50%;
   transform: translateY(-50%);
-  border-left-color: rgba(15, 23, 42, 0.9);
+  border-left-color: rgba(15, 23, 42, 0.96);
 }
 
 .right {
   left: calc(100% + 8px);
   top: 50%;
   transform: translateY(-50%);
+  animation: fadeInRight 0.2s cubic-bezier(0.16, 1, 0.3, 1);
 }
 .right::after {
   right: 100%;
   top: 50%;
   transform: translateY(-50%);
-  border-right-color: rgba(15, 23, 42, 0.9);
+  border-right-color: rgba(15, 23, 42, 0.96);
 }
-
-@keyframes fadeIn {
-  from { opacity: 0; transform: scale(0.95); }
-  to { opacity: 1; transform: scale(1); }
-}
-
-/* Special adjustments for .top/bottom transforms when fading in */
-.top { animation: fadeInTop 0.2s cubic-bezier(0.16, 1, 0.3, 1); }
-.bottom { animation: fadeInBottom 0.2s cubic-bezier(0.16, 1, 0.3, 1); }
-.left { animation: fadeInLeft 0.2s cubic-bezier(0.16, 1, 0.3, 1); }
-.right { animation: fadeInRight 0.2s cubic-bezier(0.16, 1, 0.3, 1); }
 
 @keyframes fadeInTop {
   from { opacity: 0; transform: translate(-50%, 5px); }

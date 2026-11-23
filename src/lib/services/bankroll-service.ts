@@ -1,10 +1,18 @@
+import { format } from 'date-fns';
 import { supabase } from '../supabase';
-import type { BankrollAccount, BankrollTransaction, Platform, Currency, BankrollCategory } from '@/types';
+import { dateInputToIso } from '../utils';
+import type {
+  BankrollAccount,
+  BankrollTransaction,
+  Platform,
+  Currency,
+  BankrollCategory,
+} from '@/types';
 
-const SID_REGEX = /\s*\[sid:([a-f0-9-]+)\]/i;
-const TID_REGEX = /\[tid:([a-f0-9-]+)\]\s*/i;
+const SID_REGEX = /\s*\[sid:([a-f0-9-]+)\]/gi;
+const TID_REGEX = /\[tid:([a-f0-9-]+)\]\s*/gi;
 
-function parseNotesMetadata(rawNotes: string | null | undefined): {
+function parseLegacyNotesMetadata(rawNotes: string | null | undefined): {
   notes: string;
   sessionId?: string;
   transferGroupId?: string;
@@ -14,17 +22,19 @@ function parseNotesMetadata(rawNotes: string | null | undefined): {
   let sessionId: string | undefined;
   let transferGroupId: string | undefined;
 
-  const sidMatch = clean.match(SID_REGEX);
+  SID_REGEX.lastIndex = 0;
+  const sidMatch = SID_REGEX.exec(clean);
   if (sidMatch) {
     sessionId = sidMatch[1];
-    clean = clean.replace(SID_REGEX, '');
   }
+  clean = clean.replace(SID_REGEX, '');
 
-  const tidMatch = clean.match(TID_REGEX);
+  TID_REGEX.lastIndex = 0;
+  const tidMatch = TID_REGEX.exec(clean);
   if (tidMatch) {
     transferGroupId = tidMatch[1];
-    clean = clean.replace(TID_REGEX, '');
   }
+  clean = clean.replace(TID_REGEX, '');
 
   return {
     notes: clean.trim(),
@@ -33,96 +43,156 @@ function parseNotesMetadata(rawNotes: string | null | undefined): {
   };
 }
 
-function serializeNotesWithSessionId(notes: string, sessionId?: string): string {
-  const clean = (notes || '').replace(SID_REGEX, '').trim();
-  return sessionId ? `${clean} [sid:${sessionId}]`.trim() : clean;
+/** Strips any user-typed `[sid:...]` or `[tid:...]` metadata tags from transaction notes. */
+export function sanitizeBankrollNotes(notes?: string | null): string {
+  if (!notes) return '';
+  return notes.replace(SID_REGEX, '').replace(TID_REGEX, '').trim();
 }
 
-function mapRawTx(d: Record<string, unknown>): BankrollTransaction {
-  const parsed = parseNotesMetadata(d.notes as string | null);
+export function mapRawBankrollAccount(d: Record<string, unknown>): BankrollAccount {
   return {
     id: String(d.id),
-    accountId: String(d.account_id),
+    platform: (d.platform as Platform) || 'other',
+    name: String(d.name || ''),
+    balance: Number(d.balance ?? 0),
+    currency: (d.currency as Currency) || 'EUR',
+    category: (d.category as BankrollCategory) || 'poker_room',
+    createdAt: String(d.created_at ?? d.createdAt ?? new Date().toISOString()),
+    updatedAt: String(d.updated_at ?? d.updatedAt ?? new Date().toISOString()),
+  };
+}
+
+export function mapRawBankrollTx(d: Record<string, unknown>): BankrollTransaction {
+  const parsed = parseLegacyNotesMetadata(d.notes as string | null | undefined);
+  const colSessionId = d.session_id ?? d.sessionId;
+  const colTransferGroupId = d.transfer_group_id ?? d.transferGroupId;
+
+  return {
+    id: String(d.id),
+    accountId: String(d.account_id ?? d.accountId),
     type: d.type as BankrollTransaction['type'],
-    amount: Number(d.amount),
+    amount: Number(d.amount ?? 0),
     date: String(d.date),
     notes: parsed.notes,
-    sessionId: parsed.sessionId,
-    transferGroupId: parsed.transferGroupId,
-    createdAt: String(d.created_at),
+    sessionId: colSessionId ? String(colSessionId) : parsed.sessionId,
+    transferGroupId: colTransferGroupId ? String(colTransferGroupId) : parsed.transferGroupId,
+    createdAt: String(d.created_at ?? d.createdAt ?? new Date().toISOString()),
   };
+}
+
+export interface CreateAccountInput {
+  platform: Platform;
+  name: string;
+  balance: number;
+  currency: Currency;
+  category: BankrollCategory;
+  date?: string;
 }
 
 /**
  * Service for managing user bankroll accounts and transactions via Supabase.
- * Uses atomic server-side PostgreSQL RPCs so transaction ledger and account
- * balances never drift out of sync.
+ * All balance and ledger mutations execute through atomic PostgreSQL `SECURITY INVOKER` RPCs.
  */
 export const bankrollService = {
   async fetchAccounts(userId: string): Promise<BankrollAccount[]> {
-    const { data, error } = await supabase
-      .from('bankroll_accounts')
-      .select('*')
-      .eq('user_id', userId)
-      .order('created_at', { ascending: true });
+    const PAGE_SIZE = 1000;
+    const allRows: Record<string, unknown>[] = [];
+    let from = 0;
 
-    if (error) throw error;
-    if (!data) return [];
+    while (true) {
+      const { data, error } = await supabase
+        .from('bankroll_accounts')
+        .select('*')
+        .eq('user_id', userId)
+        .order('created_at', { ascending: true })
+        .order('id', { ascending: true })
+        .range(from, from + PAGE_SIZE - 1);
 
-    return data.map(d => ({
-      id: d.id,
-      platform: d.platform as Platform,
-      name: d.name,
-      balance: Number(d.balance),
-      currency: d.currency as Currency,
-      category: d.category as BankrollCategory,
-      createdAt: d.created_at,
-      updatedAt: d.updated_at,
-    }));
+      if (error) throw error;
+      if (!data || data.length === 0) break;
+
+      allRows.push(...(data as Record<string, unknown>[]));
+      if (data.length < PAGE_SIZE) break;
+      from += PAGE_SIZE;
+    }
+
+    return allRows.map(mapRawBankrollAccount);
   },
 
-  async createAccount(userId: string, account: Omit<BankrollAccount, 'id' | 'createdAt' | 'updatedAt'>): Promise<BankrollAccount> {
-    const { data, error } = await supabase
-      .from('bankroll_accounts')
-      .insert({
-        user_id: userId,
-        platform: account.platform,
-        name: account.name,
-        balance: account.balance,
-        currency: account.currency,
-        category: account.category,
-      })
-      .select()
-      .single();
+  /**
+   * Atomically creates a bankroll account and optional initial balance transaction in one RPC.
+   */
+  async createAccount(
+    account: CreateAccountInput,
+  ): Promise<{ account: BankrollAccount; initialTransaction: BankrollTransaction | null }> {
+    const { data, error } = await supabase.rpc('create_bankroll_account', {
+      p_platform: account.platform,
+      p_name: account.name,
+      p_currency: account.currency,
+      p_category: account.category,
+      p_initial_balance: Number.isFinite(account.balance) ? account.balance : 0,
+      p_date: account.date || dateInputToIso(format(new Date(), 'yyyy-MM-dd')),
+    });
 
     if (error) throw error;
 
+    const payload = (data || {}) as {
+      account: Record<string, unknown>;
+      initialTransaction?: Record<string, unknown> | null;
+      initial_transaction?: Record<string, unknown> | null;
+    };
+
+    const rawTx = payload.initialTransaction ?? payload.initial_transaction ?? null;
+
     return {
-      id: data.id,
-      platform: data.platform as Platform,
-      name: data.name,
-      balance: Number(data.balance),
-      currency: data.currency as Currency,
-      category: data.category as BankrollCategory,
-      createdAt: data.created_at,
-      updatedAt: data.updated_at,
+      account: mapRawBankrollAccount(payload.account),
+      initialTransaction: rawTx ? mapRawBankrollTx(rawTx) : null,
     };
   },
 
-  async deleteAccount(id: string): Promise<void> {
-    const { error } = await supabase
-      .from('bankroll_accounts')
-      .delete()
-      .eq('id', id);
+  /**
+   * Atomically deletes a bankroll account and its linked transactions via
+   * `delete_bankroll_account` RPC (respects ledger protection trigger and decouples
+   * surviving counterparty transfer legs).
+   */
+  async deleteAccount(id: string): Promise<{
+    deletedAccountId: string;
+    deletedTransactionIds: string[];
+    decoupledTransactionIds: string[];
+  }> {
+    const { data, error } = await supabase.rpc('delete_bankroll_account', {
+      p_account_id: id,
+    });
 
     if (error) throw error;
+
+    const payload = (data || {}) as {
+      deletedAccountId?: string;
+      deleted_account_id?: string;
+      deletedTransactionIds?: string[];
+      deleted_transaction_ids?: string[];
+      decoupledTransactionIds?: string[];
+      decoupled_transaction_ids?: string[];
+    };
+
+    const rawDeleted = payload.deletedTransactionIds ?? payload.deleted_transaction_ids ?? [];
+    const rawDecoupled = payload.decoupledTransactionIds ?? payload.decoupled_transaction_ids ?? [];
+
+    return {
+      deletedAccountId: String(payload.deletedAccountId ?? payload.deleted_account_id ?? id),
+      deletedTransactionIds: rawDeleted.map(String),
+      decoupledTransactionIds: rawDecoupled.map(String),
+    };
   },
 
-  async updateAccountsCurrency(userId: string, currency: Currency): Promise<void> {
-    const { error } = await supabase
-      .from('bankroll_accounts')
-      .update({ currency, updated_at: new Date().toISOString() })
-      .eq('user_id', userId);
+  /**
+   * Atomically updates all user bankroll accounts' currency, `profiles.display_currency`,
+   * and `user_private_config.preferences.currency` via `update_all_accounts_currency` RPC.
+   */
+  async updateAllAccountsCurrency(currency: Currency): Promise<void> {
+    const { error } = await supabase.rpc('update_all_accounts_currency', {
+      p_currency: currency,
+    });
 
     if (error) throw error;
   },
@@ -139,6 +209,7 @@ export const bankrollService = {
         .eq('user_id', userId)
         .order('date', { ascending: false })
         .order('created_at', { ascending: false })
+        .order('id', { ascending: false })
         .range(from, from + PAGE_SIZE - 1);
 
       if (error) throw error;
@@ -149,214 +220,116 @@ export const bankrollService = {
       from += PAGE_SIZE;
     }
 
-    return allRows.map(d => mapRawTx(d));
+    return allRows.map(mapRawBankrollTx);
   },
 
   /**
    * Atomically records a single transaction and updates the account balance in one PostgreSQL RPC.
    */
   async createTransaction(
-    _userId: string,
-    transaction: Omit<BankrollTransaction, 'id' | 'createdAt'>
+    transaction: Omit<BankrollTransaction, 'id' | 'createdAt' | 'transferGroupId'>,
   ): Promise<{ transaction: BankrollTransaction; newBalance: number }> {
-    const dbNotes = serializeNotesWithSessionId(transaction.notes, transaction.sessionId);
+    const cleanNotes = sanitizeBankrollNotes(transaction.notes);
 
     const { data, error } = await supabase.rpc('record_bankroll_transaction', {
       p_account_id: transaction.accountId,
       p_type: transaction.type,
       p_amount: transaction.amount,
       p_date: transaction.date,
-      p_notes: dbNotes || null,
+      p_notes: cleanNotes || null,
+      p_session_id: transaction.sessionId || null,
     });
 
     if (error) throw error;
 
-    const payload = data as { transaction: Record<string, unknown>; newBalance: number };
+    const payload = data as {
+      transaction: Record<string, unknown>;
+      newBalance?: number;
+      new_balance?: number;
+    };
+
     return {
-      transaction: mapRawTx(payload.transaction),
-      newBalance: Number(payload.newBalance),
+      transaction: mapRawBankrollTx(payload.transaction),
+      newBalance: Number(payload.newBalance ?? payload.new_balance ?? 0),
     };
   },
 
   /**
-   * Atomically executes a 2-leg internal transfer (`type = 'transfer'`) tagged with `[tid:<uuid>]`
+   * Atomically executes a 2-leg internal transfer (`type = 'transfer'`) linked by `transfer_group_id`
    * and updates both source and destination balances in one PostgreSQL RPC.
    */
-  async createTransfer(
+  async transferFunds(
     fromAccountId: string,
     toAccountId: string,
     amount: number,
     date: string,
-    notes?: string
+    notes?: string,
   ): Promise<{
     outTx: BankrollTransaction;
     inTx: BankrollTransaction;
     fromBalance: number;
     toBalance: number;
   }> {
+    const cleanNotes = sanitizeBankrollNotes(notes);
+
     const { data, error } = await supabase.rpc('record_bankroll_transfer', {
       p_from_account_id: fromAccountId,
       p_to_account_id: toAccountId,
       p_amount: Math.abs(amount),
       p_date: date,
-      p_notes: notes || null,
+      p_notes: cleanNotes || null,
     });
 
     if (error) throw error;
 
     const payload = data as {
-      outTx: Record<string, unknown>;
-      inTx: Record<string, unknown>;
-      fromBalance: number;
-      toBalance: number;
+      outTx?: Record<string, unknown>;
+      inTx?: Record<string, unknown>;
+      out_tx?: Record<string, unknown>;
+      in_tx?: Record<string, unknown>;
+      fromBalance?: number;
+      toBalance?: number;
+      from_balance?: number;
+      to_balance?: number;
     };
 
     return {
-      outTx: mapRawTx(payload.outTx),
-      inTx: mapRawTx(payload.inTx),
-      fromBalance: Number(payload.fromBalance),
-      toBalance: Number(payload.toBalance),
+      outTx: mapRawBankrollTx((payload.outTx ?? payload.out_tx) as Record<string, unknown>),
+      inTx: mapRawBankrollTx((payload.inTx ?? payload.in_tx) as Record<string, unknown>),
+      fromBalance: Number(payload.fromBalance ?? payload.from_balance ?? 0),
+      toBalance: Number(payload.toBalance ?? payload.to_balance ?? 0),
     };
   },
 
   /**
-   * Deletes a transaction (or both legs if it belongs to a `[tid:<uuid>]` transfer pair)
-   * and reconciles all account balances directly from the PostgreSQL ledger (`0.00` drift guarantee).
+   * Atomically deletes a transaction (or both legs if it belongs to a paired transfer)
+   * and reconciles affected account balances inside one PostgreSQL RPC.
    */
   async deleteTransaction(
-    userId: string,
-    transaction: { id: string; transferGroupId?: string }
-  ): Promise<{ deletedIds: string[]; reconciledBalances: { id: string; balance: number }[] }> {
-    let deletedIds: string[] = [transaction.id];
+    txId: string,
+  ): Promise<{ deletedIds: string[]; updatedAccounts: { id: string; balance: number }[] }> {
+    const { data, error } = await supabase.rpc('delete_bankroll_transaction', {
+      p_tx_id: txId,
+    });
 
-    if (transaction.transferGroupId) {
-      const { data: deletedRows, error: delErr } = await supabase
-        .from('bankroll_transactions')
-        .delete()
-        .eq('user_id', userId)
-        .ilike('notes', `%[tid:${transaction.transferGroupId}]%`)
-        .select('id');
+    if (error) throw error;
 
-      if (delErr) throw delErr;
-      if (deletedRows && deletedRows.length > 0) {
-        deletedIds = deletedRows.map(r => r.id);
-      }
-    } else {
-      const { error: delErr } = await supabase
-        .from('bankroll_transactions')
-        .delete()
-        .eq('id', transaction.id)
-        .eq('user_id', userId);
+    const payload = (data || {}) as {
+      deletedIds?: string[];
+      deleted_ids?: string[];
+      updatedAccounts?: Array<{ id: string; balance: number }>;
+      updated_accounts?: Array<{ id: string; balance: number }>;
+    };
 
-      if (delErr) throw delErr;
-    }
+    const rawDeleted = payload.deletedIds ?? payload.deleted_ids ?? [txId];
+    const rawUpdated = payload.updatedAccounts ?? payload.updated_accounts ?? [];
 
-    const { data: recData, error: recErr } = await supabase.rpc('reconcile_user_account_balances');
-    if (recErr) throw recErr;
-
-    const reconciledBalances = ((recData as Array<{ id: string; balance: number }>) || []).map(r => ({
-      id: r.id,
-      balance: Number(r.balance),
-    }));
-
-    return { deletedIds, reconciledBalances };
-  },
-
-  /**
-   * Deletes all `[sid:<sessionId>]` ledger entries linked to a session and reconciles balances once.
-   */
-  async deleteTransactionsBySession(
-    userId: string,
-    sessionId: string
-  ): Promise<{ deletedIds: string[]; reconciledBalances: { id: string; balance: number }[] }> {
-    const { data: deletedRows, error: delErr } = await supabase
-      .from('bankroll_transactions')
-      .delete()
-      .eq('user_id', userId)
-      .ilike('notes', `%[sid:${sessionId}]%`)
-      .select('id');
-
-    if (delErr) throw delErr;
-
-    const deletedIds = (deletedRows || []).map(r => r.id);
-    if (deletedIds.length === 0) {
-      return { deletedIds: [], reconciledBalances: [] };
-    }
-
-    const { data: recData, error: recErr } = await supabase.rpc('reconcile_user_account_balances');
-    if (recErr) throw recErr;
-
-    const reconciledBalances = ((recData as Array<{ id: string; balance: number }>) || []).map(r => ({
-      id: r.id,
-      balance: Number(r.balance),
-    }));
-
-    return { deletedIds, reconciledBalances };
-  },
-
-  /**
-   * Atomically replaces all session-linked transactions in a single batch + single balance reconciliation.
-   */
-  async syncSessionTransactions(
-    userId: string,
-    sessionId: string,
-    items: { accountId: string; amount: number; date: string; notes: string }[],
-    replaceExisting: boolean
-  ): Promise<{
-    deletedIds: string[];
-    inserted: BankrollTransaction[];
-    reconciledBalances: { id: string; balance: number }[];
-  }> {
-    let deletedIds: string[] = [];
-
-    if (replaceExisting) {
-      const { data: deletedRows, error: delErr } = await supabase
-        .from('bankroll_transactions')
-        .delete()
-        .eq('user_id', userId)
-        .ilike('notes', `%[sid:${sessionId}]%`)
-        .select('id');
-
-      if (delErr) throw delErr;
-      deletedIds = (deletedRows || []).map(r => r.id);
-    }
-
-    let inserted: BankrollTransaction[] = [];
-    if (items.length > 0) {
-      const rows = items.map(item => ({
-        user_id: userId,
-        account_id: item.accountId,
-        type: 'session_result',
-        amount: item.amount,
-        date: item.date,
-        notes: serializeNotesWithSessionId(item.notes, sessionId) || null,
-      }));
-
-      const { data: insRows, error: insErr } = await supabase
-        .from('bankroll_transactions')
-        .insert(rows)
-        .select();
-
-      if (insErr) {
-        await supabase.rpc('reconcile_user_account_balances').then(() => undefined, () => undefined);
-        throw insErr;
-      }
-
-      inserted = (insRows || []).map(r => mapRawTx(r as Record<string, unknown>));
-    }
-
-    if (deletedIds.length === 0 && inserted.length === 0) {
-      return { deletedIds: [], inserted: [], reconciledBalances: [] };
-    }
-
-    const { data: recData, error: recErr } = await supabase.rpc('reconcile_user_account_balances');
-    if (recErr) throw recErr;
-
-    const reconciledBalances = ((recData as Array<{ id: string; balance: number }>) || []).map(r => ({
-      id: r.id,
-      balance: Number(r.balance),
-    }));
-
-    return { deletedIds, inserted, reconciledBalances };
+    return {
+      deletedIds: rawDeleted.map(String),
+      updatedAccounts: rawUpdated.map((r) => ({
+        id: String(r.id),
+        balance: Number(r.balance),
+      })),
+    };
   },
 };

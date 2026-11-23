@@ -1,6 +1,7 @@
 'use client';
 
 import React from 'react';
+import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { Globe } from 'lucide-react';
 import { useI18n } from '@/i18n';
@@ -22,7 +23,6 @@ export function TopBar() {
     '/analytics': t.nav.analytics,
     '/social': t.nav.social,
     '/profile': t.nav.profile,
-    '/leaderboard': t.nav.leaderboard,
     '/goals': t.nav.goals,
     '/settings': t.nav.settings,
   };
@@ -38,21 +38,27 @@ export function TopBar() {
   return (
     <header className={styles.topbar}>
       <div className={styles.left}>
-        <h1 className={styles.pageTitle}>{pageTitle}</h1>
+        <h2 className={styles.pageTitle}>{pageTitle}</h2>
       </div>
       <div className={styles.right}>
         <button
+          type="button"
           className={styles.langBtn}
           onClick={toggleLocale}
           id="topbar-language"
-          aria-label="Toggle language"
+          aria-label={t.common.toggleLanguage}
         >
           <Globe size={16} />
           <span>{locale.toUpperCase()}</span>
         </button>
-        <div className={styles.avatarWrap} style={{ marginLeft: '12px' }}>
-          <Avatar name={profile?.displayName || 'User'} src={profile?.avatar} size="sm" />
-        </div>
+        <Link
+          href="/profile"
+          className={styles.avatarWrap}
+          title={t.nav.profile}
+          aria-label={t.nav.profile}
+        >
+          <Avatar name={profile?.displayName || t.nav.userFallback} src={profile?.avatar} size="sm" />
+        </Link>
       </div>
     </header>
   );

@@ -4,14 +4,12 @@ import { profileService } from '@/lib/services/profile-service';
 
 interface ProfileState {
   profile: PlayerProfile | null;
-  isLoggedIn: boolean;
-  players: PlayerProfile[]; // Other users in the system
+  players: PlayerProfile[]; // Other public grinders in discovery
 }
 
 interface ProfileActions {
   setupProfile: (profile: PlayerProfile | null) => void;
   updateProfile: (userId: string, updates: Partial<PlayerProfile>) => Promise<void>;
-  setLoggedIn: (status: boolean) => void;
   setPlayers: (players: PlayerProfile[]) => void;
 }
 
@@ -19,7 +17,6 @@ type ProfileStore = ProfileState & ProfileActions;
 
 export const useProfileStore = create<ProfileStore>()((set) => ({
   profile: null,
-  isLoggedIn: false,
   players: [],
 
   setupProfile: (profile) => set({ profile }),
@@ -27,16 +24,27 @@ export const useProfileStore = create<ProfileStore>()((set) => ({
   updateProfile: async (userId, updates) => {
     try {
       await profileService.updateProfile(userId, updates);
-      set(state => ({
-        profile: state.profile ? { ...state.profile, ...updates } : null
-      }));
+      set((state) => {
+        if (!state.profile || state.profile.id !== userId) {
+          return state;
+        }
+        const nextDisplayCurrency =
+          updates.displayCurrency ??
+          updates.preferences?.currency ??
+          state.profile.displayCurrency;
+        return {
+          profile: {
+            ...state.profile,
+            ...updates,
+            displayCurrency: nextDisplayCurrency,
+          },
+        };
+      });
     } catch (error) {
       console.error('Failed to update profile:', error);
       throw error;
     }
   },
 
-  setLoggedIn: (status) => set({ isLoggedIn: status }),
-  
-  setPlayers: (players) => set({ players })
+  setPlayers: (players) => set({ players }),
 }));

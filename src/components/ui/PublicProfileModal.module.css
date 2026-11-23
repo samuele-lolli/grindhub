@@ -1,12 +1,9 @@
 .profileModalOverlay {
   position: fixed;
-  top: 0;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  background: rgba(0,0,0,0.6);
+  inset: 0;
+  background: rgba(0, 0, 0, 0.65);
   backdrop-filter: blur(4px);
-  z-index: var(--z-modal-backdrop);
+  z-index: var(--z-modal);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -21,8 +18,8 @@
   max-width: 500px;
   padding: var(--space-6);
   position: relative;
-  box-shadow: 0 20px 50px rgba(0,0,0,0.5);
-  animation: fadeInUp 0.3s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.5);
+  animation: fadeInUp 0.3s cubic-bezier(0.16, 1, 0.3, 1);
   max-height: 90vh;
   overflow-y: auto;
 }
@@ -31,7 +28,7 @@
   position: absolute;
   top: var(--space-4);
   right: var(--space-4);
-  background: rgba(255,255,255,0.05);
+  background: rgba(255, 255, 255, 0.05);
   border: none;
   color: var(--text-muted);
   width: 32px;
@@ -45,7 +42,7 @@
 }
 
 .modalClose:hover {
-  background: rgba(239,68,68,0.2);
+  background: rgba(239, 68, 68, 0.2);
   color: var(--accent-red);
 }
 
@@ -54,6 +51,7 @@
   align-items: center;
   gap: var(--space-4);
   margin-bottom: var(--space-6);
+  padding-right: 40px;
 }
 
 .profileModalName {
@@ -74,7 +72,7 @@
   margin-bottom: var(--space-6);
   line-height: 1.5;
   padding: var(--space-3);
-  background: rgba(0,0,0,0.2);
+  background: rgba(0, 0, 0, 0.2);
   border-radius: var(--radius-md);
 }
 
@@ -85,8 +83,8 @@
 }
 
 .publicStatCard {
-  background: rgba(255,255,255,0.03);
-  border: 1px solid rgba(255,255,255,0.05);
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.05);
   padding: var(--space-4);
   border-radius: var(--radius-lg);
   display: flex;
@@ -132,8 +130,8 @@
   flex-direction: column;
   gap: var(--space-3);
   margin-bottom: var(--space-6);
-  background: rgba(0,0,0,0.15);
-  border: 1px solid rgba(255,255,255,0.05);
+  background: rgba(0, 0, 0, 0.15);
+  border: 1px solid rgba(255, 255, 255, 0.05);
   border-radius: var(--radius-md);
   padding: var(--space-4);
 }
@@ -165,7 +163,7 @@
 }
 
 .platformBadge {
-  background: rgba(255,255,255,0.1);
+  background: rgba(255, 255, 255, 0.1);
   padding: 2px 8px;
   border-radius: 12px;
   font-size: 11px;
@@ -177,7 +175,7 @@
 @media (max-width: 600px) {
   .profileModal {
     padding: var(--space-4);
-    max-height: 100vh;
+    max-height: 92vh;
     border-radius: var(--radius-lg);
   }
   .publicStatsGrid {

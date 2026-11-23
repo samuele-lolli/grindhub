@@ -2,14 +2,30 @@
 
 import React from 'react';
 import Link from 'next/link';
-import { usePathname } from 'next/navigation';
-import { LayoutDashboard, ListTodo, BarChart3, Users, User, Wallet, Target, Settings, LogOut, Menu, X, Shield, FileText } from 'lucide-react';
+import { usePathname, useRouter } from 'next/navigation';
+import {
+  LayoutDashboard,
+  ListTodo,
+  BarChart3,
+  Users,
+  User,
+  Wallet,
+  Target,
+  Settings,
+  LogOut,
+  Menu,
+  X,
+  Shield,
+  FileText,
+} from 'lucide-react';
 import { supabase } from '@/lib/supabase';
+import { useSettingsStore } from '@/stores/settings-store';
 import { useI18n } from '@/i18n';
 import styles from './MobileNav.module.css';
 
 export function MobileNav() {
   const pathname = usePathname();
+  const router = useRouter();
   const { t } = useI18n();
   const [menuOpen, setMenuOpen] = React.useState(false);
 
@@ -20,44 +36,86 @@ export function MobileNav() {
     { href: '/social', icon: Users, label: t.nav.social },
   ];
 
+  const menuRoutes = [
+    { href: '/analytics', icon: BarChart3, label: t.nav.analytics },
+    { href: '/profile', icon: User, label: t.nav.profile },
+    { href: '/goals', icon: Target, label: t.nav.goals },
+    { href: '/settings', icon: Settings, label: t.nav.settings },
+    { href: '/privacy', icon: Shield, label: t.nav.privacy },
+    { href: '/terms', icon: FileText, label: t.nav.terms },
+  ];
+
+  const isMenuRouteActive = menuRoutes.some((r) => pathname.startsWith(r.href));
+
   // Close menu when route changes
   React.useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setMenuOpen(false);
   }, [pathname]);
 
+  // Close menu on Escape key
+  React.useEffect(() => {
+    if (!menuOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMenuOpen(false);
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [menuOpen]);
+
+  const handleLogout = async () => {
+    setMenuOpen(false);
+    try {
+      const { error } = await supabase.auth.signOut();
+      if (error) throw error;
+    } catch {
+      await supabase.auth.signOut({ scope: 'local' }).catch(() => undefined);
+    }
+    useSettingsStore.getState().resetSettings();
+    router.replace('/login');
+  };
+
   return (
     <>
       {/* Mobile Menu Overlay */}
       {menuOpen && (
         <div className={styles.menuOverlay} onClick={() => setMenuOpen(false)}>
-          <div className={styles.menuSheet} onClick={e => e.stopPropagation()}>
+          <div
+            className={styles.menuSheet}
+            onClick={(e) => e.stopPropagation()}
+            role="dialog"
+            aria-modal="true"
+            aria-label={t.nav.menu}
+          >
             <div className={styles.menuHeader}>
-              <h3>Menu</h3>
-              <button className={styles.closeBtn} onClick={() => setMenuOpen(false)}>
+              <h3>{t.nav.menu}</h3>
+              <button
+                type="button"
+                className={styles.closeBtn}
+                onClick={() => setMenuOpen(false)}
+                aria-label={t.common.closeModal}
+              >
                 <X size={20} />
               </button>
             </div>
             <div className={styles.menuLinks}>
-              <Link href="/analytics" className={styles.menuLink}>
-                <BarChart3 size={20} /> <span>{t.nav.analytics}</span>
-              </Link>
-              <Link href="/profile" className={styles.menuLink}>
-                <User size={20} /> <span>{t.nav.profile}</span>
-              </Link>
-              <Link href="/goals" className={styles.menuLink}>
-                <Target size={20} /> <span>{t.nav.goals}</span>
-              </Link>
-              <Link href="/settings" className={styles.menuLink}>
-                <Settings size={20} /> <span>{t.nav.settings}</span>
-              </Link>
-              <Link href="/privacy" className={styles.menuLink}>
-                <Shield size={20} /> <span>{t.nav.privacy}</span>
-              </Link>
-              <Link href="/terms" className={styles.menuLink}>
-                <FileText size={20} /> <span>{t.nav.terms}</span>
-              </Link>
-              <button onClick={() => supabase.auth.signOut()} className={`${styles.menuLink} ${styles.logoutLink}`}>
+              {menuRoutes.map((item) => {
+                const isItemActive = pathname.startsWith(item.href);
+                return (
+                  <Link
+                    key={item.href}
+                    href={item.href}
+                    className={`${styles.menuLink} ${isItemActive ? styles.menuLinkActive : ''}`}
+                  >
+                    <item.icon size={20} /> <span>{item.label}</span>
+                  </Link>
+                );
+              })}
+              <button
+                type="button"
+                onClick={handleLogout}
+                className={`${styles.menuLink} ${styles.logoutLink}`}
+              >
                 <LogOut size={20} /> <span>{t.nav.logout}</span>
               </button>
             </div>
@@ -80,13 +138,16 @@ export function MobileNav() {
             </Link>
           );
         })}
-        <button 
-          className={`${styles.tab} ${menuOpen ? styles.active : ''}`} 
+        <button
+          type="button"
+          className={`${styles.tab} ${menuOpen || isMenuRouteActive ? styles.active : ''}`}
           onClick={() => setMenuOpen(!menuOpen)}
+          aria-expanded={menuOpen}
+          aria-label={t.nav.menu}
         >
-          {menuOpen && <span className={styles.indicator} />}
+          {(menuOpen || isMenuRouteActive) && <span className={styles.indicator} />}
           <Menu size={22} />
-          <span className={styles.label}>Menu</span>
+          <span className={styles.label}>{t.nav.menu}</span>
         </button>
       </nav>
     </>

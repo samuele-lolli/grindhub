@@ -1,291 +1,519 @@
 -- ============================================================
 -- GrindHub Production Schema (PostgreSQL 17 / Supabase)
 -- Synchronized 1:1 with live project flreusotdfnybdsvtnop
+-- Includes 20261120_preprod_hardening.sql + 20261123_final_110_hardening.sql
 -- ============================================================
+
+-- 0. Extensions & Internal Private Schema
+CREATE SCHEMA IF NOT EXISTS extensions;
+CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA extensions;
+
+CREATE SCHEMA IF NOT EXISTS private;
+REVOKE ALL ON SCHEMA private FROM PUBLIC, anon;
+GRANT USAGE ON SCHEMA private TO authenticated, service_role;
 
 -- 1. Create Tables
 
-CREATE TABLE IF NOT EXISTS profiles (
+CREATE TABLE IF NOT EXISTS public.profiles (
   id UUID REFERENCES auth.users(id) ON DELETE CASCADE PRIMARY KEY,
-  username TEXT UNIQUE NOT NULL CHECK (char_length(username) BETWEEN 3 AND 30 AND username ~ '^[a-zA-Z0-9_]+$'),
-  display_name TEXT NOT NULL,
-  avatar_url TEXT,
-  bio TEXT,
-  country TEXT,
+  username TEXT NOT NULL CHECK (char_length(username) BETWEEN 3 AND 30 AND username ~ '^[a-zA-Z0-9_]+$'),
+  display_name TEXT NOT NULL CONSTRAINT chk_profiles_display_name_len CHECK (char_length(btrim(display_name)) BETWEEN 1 AND 80),
+  avatar_url TEXT CONSTRAINT chk_profiles_avatar_url CHECK (
+    avatar_url IS NULL
+    OR avatar_url = ''
+    OR (
+      char_length(avatar_url) <= 500
+      AND avatar_url ~ '^https://(lh3\.googleusercontent\.com|api\.dicebear\.com|flreusotdfnybdsvtnop\.supabase\.co)/'
+    )
+  ),
+  bio TEXT CONSTRAINT chk_profiles_bio_len CHECK (bio IS NULL OR char_length(bio) <= 400),
+  country TEXT CONSTRAINT chk_profiles_country_len CHECK (country IS NULL OR char_length(country) <= 60),
   years_playing INTEGER DEFAULT 0 CHECK (years_playing >= 0 AND years_playing <= 100),
-  primary_game_type TEXT DEFAULT 'mtt',
-  preferred_stakes TEXT,
-  platforms TEXT[] DEFAULT '{}',
-  achievements TEXT[] DEFAULT '{}',
+  primary_game_type TEXT DEFAULT 'mtt' CONSTRAINT chk_profiles_primary_game_type CHECK (primary_game_type IN ('mtt', 'cash', 'sng', 'spin')),
+  preferred_stakes TEXT CONSTRAINT chk_profiles_preferred_stakes_len CHECK (preferred_stakes IS NULL OR char_length(preferred_stakes) <= 60),
+  platforms TEXT[] DEFAULT '{}' CONSTRAINT chk_profiles_platforms_len CHECK (COALESCE(array_length(platforms, 1), 0) <= 20),
+  achievements TEXT[] DEFAULT '{}' CONSTRAINT chk_profiles_achievements_len CHECK (COALESCE(array_length(achievements, 1), 0) <= 50),
+  display_currency TEXT NOT NULL DEFAULT 'EUR' CONSTRAINT chk_profiles_display_currency CHECK (display_currency IN ('EUR', 'USD', 'GBP')),
+  created_at TIMESTAMPTZ DEFAULT NOW(),
+  updated_at TIMESTAMPTZ DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS public.user_private_config (
+  user_id UUID PRIMARY KEY REFERENCES public.profiles(id) ON DELETE CASCADE,
+  preferences JSONB NOT NULL DEFAULT '{"theme":"dark","locale":"en","currency":"EUR","defaultPlatform":"pokerstars","autoShareSessions":false}'::jsonb CONSTRAINT chk_private_config_preferences_size CHECK (octet_length(preferences::text) <= 4096),
+  privacy JSONB NOT NULL DEFAULT '{"showProfit":false,"showROI":true,"showITM":true,"showVolume":true,"showAvgBuyIn":false,"showHourlyRate":false,"showBiggestWin":false,"showCurrentStreak":true,"autoShareGoals":false}'::jsonb CONSTRAINT chk_private_config_privacy_size CHECK (octet_length(privacy::text) <= 4096),
   demo_status TEXT NOT NULL DEFAULT 'uninitialized' CHECK (demo_status IN ('uninitialized', 'active', 'cleared')),
-  privacy JSONB DEFAULT '{"showProfit": true, "showROI": true, "showITM": true, "showVolume": true, "showAvgBuyIn": true, "showHourlyRate": true, "showBiggestWin": true, "showCurrentStreak": true, "autoShareGoals": false}'::jsonb,
-  preferences JSONB NOT NULL DEFAULT '{"currency": "EUR", "locale": "en", "theme": "dark", "defaultPlatform": "pokerstars", "autoShareSessions": false}'::jsonb,
-  created_at TIMESTAMPTZ DEFAULT NOW(),
-  updated_at TIMESTAMPTZ DEFAULT NOW()
+  achievement_dates JSONB NOT NULL DEFAULT '{}'::jsonb CONSTRAINT chk_private_config_achievement_dates_size CHECK (octet_length(achievement_dates::text) <= 4096),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE TABLE IF NOT EXISTS sessions (
+CREATE TABLE IF NOT EXISTS public.sessions (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  user_id UUID REFERENCES profiles(id) ON DELETE CASCADE NOT NULL,
+  user_id UUID REFERENCES public.profiles(id) ON DELETE CASCADE NOT NULL,
   date TIMESTAMPTZ NOT NULL,
-  platforms TEXT[] NOT NULL,
-  duration INTEGER NOT NULL CHECK (duration >= 0),
-  event_count INTEGER NOT NULL CHECK (event_count >= 1),
-  cashes_count INTEGER NOT NULL CHECK (cashes_count >= 0 AND cashes_count <= event_count),
-  total_buy_ins NUMERIC NOT NULL CHECK (total_buy_ins >= 0),
-  total_cashes NUMERIC NOT NULL CHECK (total_cashes >= 0),
-  notes TEXT,
+  platforms TEXT[] NOT NULL CONSTRAINT chk_sessions_platforms_len CHECK (COALESCE(array_length(platforms, 1), 0) <= 20),
+  duration INTEGER NOT NULL CONSTRAINT chk_sessions_duration CHECK (duration >= 0 AND duration <= 10080),
+  event_count INTEGER NOT NULL CONSTRAINT chk_sessions_event_count CHECK (event_count >= 1 AND event_count <= 5000),
+  cashes_count INTEGER NOT NULL CONSTRAINT chk_sessions_cashes_count CHECK (cashes_count >= 0 AND cashes_count <= event_count),
+  total_buy_ins NUMERIC NOT NULL CONSTRAINT chk_sessions_total_buy_ins CHECK (total_buy_ins >= 0 AND total_buy_ins <> 'NaN'::numeric AND total_buy_ins < 1e12),
+  total_cashes NUMERIC NOT NULL CONSTRAINT chk_sessions_total_cashes CHECK (total_cashes >= 0 AND total_cashes <> 'NaN'::numeric AND total_cashes < 1e12),
+  notes TEXT CONSTRAINT chk_sessions_notes_len CHECK (notes IS NULL OR char_length(notes) <= 2000),
   created_at TIMESTAMPTZ DEFAULT NOW(),
   updated_at TIMESTAMPTZ DEFAULT NOW()
 );
 
-CREATE TABLE IF NOT EXISTS bankroll_accounts (
+CREATE TABLE IF NOT EXISTS public.bankroll_accounts (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  user_id UUID REFERENCES profiles(id) ON DELETE CASCADE NOT NULL,
-  platform TEXT NOT NULL,
-  name TEXT NOT NULL,
-  balance NUMERIC NOT NULL DEFAULT 0,
+  user_id UUID REFERENCES public.profiles(id) ON DELETE CASCADE NOT NULL,
+  platform TEXT NOT NULL CONSTRAINT chk_bankroll_accounts_platform_len CHECK (char_length(btrim(platform)) BETWEEN 1 AND 40),
+  name TEXT NOT NULL CONSTRAINT chk_bankroll_accounts_name_len CHECK (char_length(btrim(name)) BETWEEN 1 AND 100),
+  balance NUMERIC NOT NULL DEFAULT 0 CONSTRAINT chk_bankroll_accounts_balance_finite CHECK (balance <> 'NaN'::numeric AND abs(balance) < 1e12),
   currency TEXT NOT NULL DEFAULT 'EUR' CHECK (currency IN ('EUR', 'USD', 'GBP')),
   category TEXT NOT NULL DEFAULT 'poker_room' CHECK (category IN ('poker_room', 'e_wallet', 'crypto', 'bank_account', 'cash')),
   created_at TIMESTAMPTZ DEFAULT NOW(),
   updated_at TIMESTAMPTZ DEFAULT NOW()
 );
 
-CREATE TABLE IF NOT EXISTS bankroll_transactions (
+CREATE TABLE IF NOT EXISTS public.bankroll_transactions (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  user_id UUID REFERENCES profiles(id) ON DELETE CASCADE NOT NULL,
-  account_id UUID REFERENCES bankroll_accounts(id) ON DELETE CASCADE NOT NULL,
+  user_id UUID REFERENCES public.profiles(id) ON DELETE CASCADE NOT NULL,
+  account_id UUID REFERENCES public.bankroll_accounts(id) ON DELETE CASCADE NOT NULL,
   type TEXT NOT NULL CHECK (type IN ('deposit', 'withdrawal', 'session_result', 'transfer', 'adjustment')),
-  amount NUMERIC NOT NULL,
+  amount NUMERIC NOT NULL CONSTRAINT chk_bankroll_tx_amount_finite CHECK (amount <> 'NaN'::numeric AND abs(amount) < 1e12),
   date TIMESTAMPTZ NOT NULL,
-  notes TEXT,
+  notes TEXT CONSTRAINT chk_bankroll_tx_notes_len CHECK (notes IS NULL OR char_length(notes) <= 500),
+  session_id UUID REFERENCES public.sessions(id) ON DELETE CASCADE,
+  transfer_group_id UUID,
   created_at TIMESTAMPTZ DEFAULT NOW()
 );
 
-CREATE TABLE IF NOT EXISTS goals (
+CREATE TABLE IF NOT EXISTS public.goals (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  user_id UUID REFERENCES profiles(id) ON DELETE CASCADE NOT NULL,
-  title TEXT NOT NULL,
-  description TEXT,
-  type TEXT NOT NULL CHECK (type IN ('volume', 'time', 'sessions', 'hours', 'profit', 'roi', 'tournaments', 'custom', 'bankroll')),
-  target_value NUMERIC NOT NULL CHECK (target_value > 0),
-  current_value NUMERIC NOT NULL DEFAULT 0,
+  user_id UUID REFERENCES public.profiles(id) ON DELETE CASCADE NOT NULL,
+  title TEXT NOT NULL CONSTRAINT chk_goals_title_len CHECK (char_length(btrim(title)) BETWEEN 1 AND 120),
+  description TEXT CONSTRAINT chk_goals_description_len CHECK (description IS NULL OR char_length(description) <= 500),
+  type TEXT NOT NULL CONSTRAINT chk_goals_type CHECK (type IN ('volume', 'time', 'profit', 'roi', 'custom', 'bankroll')),
+  target_value NUMERIC NOT NULL CONSTRAINT chk_goals_target_value CHECK (target_value > 0 AND target_value <> 'NaN'::numeric AND target_value < 1e12),
+  current_value NUMERIC NOT NULL DEFAULT 0 CONSTRAINT chk_goals_current_value CHECK (current_value <> 'NaN'::numeric AND abs(current_value) < 1e12),
   deadline TIMESTAMPTZ,
   status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'completed', 'failed', 'paused')),
   created_at TIMESTAMPTZ DEFAULT NOW(),
   completed_at TIMESTAMPTZ
 );
 
-CREATE TABLE IF NOT EXISTS social_posts (
+CREATE TABLE IF NOT EXISTS public.social_posts (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  author_id UUID REFERENCES profiles(id) ON DELETE CASCADE NOT NULL,
+  author_id UUID REFERENCES public.profiles(id) ON DELETE CASCADE NOT NULL,
   type TEXT NOT NULL CHECK (type IN ('session_result', 'milestone', 'goal_completed', 'text')),
   content TEXT NOT NULL CHECK (char_length(content) <= 500),
-  data JSONB,
-  session_data JSONB,
-  is_public BOOLEAN DEFAULT true,
-  created_at TIMESTAMPTZ DEFAULT NOW()
+  data JSONB CONSTRAINT chk_social_posts_data_size CHECK (data IS NULL OR octet_length(data::text) <= 4096),
+  session_data JSONB CONSTRAINT chk_social_posts_session_data_size CHECK (session_data IS NULL OR octet_length(session_data::text) <= 4096),
+  is_public BOOLEAN NOT NULL DEFAULT true,
+  created_at TIMESTAMPTZ DEFAULT NOW(),
+  CONSTRAINT chk_social_posts_content_nonempty CHECK (
+    char_length(btrim(content)) >= 1
+    OR session_data IS NOT NULL
+    OR data IS NOT NULL
+  )
 );
 
-CREATE TABLE IF NOT EXISTS social_comments (
+CREATE TABLE IF NOT EXISTS public.social_comments (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  post_id UUID REFERENCES social_posts(id) ON DELETE CASCADE NOT NULL,
-  author_id UUID REFERENCES profiles(id) ON DELETE CASCADE NOT NULL,
-  content TEXT NOT NULL CHECK (char_length(content) <= 500),
+  post_id UUID REFERENCES public.social_posts(id) ON DELETE CASCADE NOT NULL,
+  author_id UUID REFERENCES public.profiles(id) ON DELETE CASCADE NOT NULL,
+  content TEXT NOT NULL CHECK (char_length(content) <= 500) CONSTRAINT chk_social_comments_content_nonempty CHECK (char_length(btrim(content)) >= 1),
   created_at TIMESTAMPTZ DEFAULT NOW()
 );
 
-CREATE TABLE IF NOT EXISTS social_kudos (
-  post_id UUID REFERENCES social_posts(id) ON DELETE CASCADE NOT NULL,
-  user_id UUID REFERENCES profiles(id) ON DELETE CASCADE NOT NULL,
+CREATE TABLE IF NOT EXISTS public.social_kudos (
+  post_id UUID REFERENCES public.social_posts(id) ON DELETE CASCADE NOT NULL,
+  user_id UUID REFERENCES public.profiles(id) ON DELETE CASCADE NOT NULL,
   created_at TIMESTAMPTZ DEFAULT NOW(),
   PRIMARY KEY (post_id, user_id)
 );
 
-CREATE TABLE IF NOT EXISTS social_follows (
-  follower_id UUID REFERENCES profiles(id) ON DELETE CASCADE NOT NULL,
-  following_id UUID REFERENCES profiles(id) ON DELETE CASCADE NOT NULL,
+CREATE TABLE IF NOT EXISTS public.social_follows (
+  follower_id UUID REFERENCES public.profiles(id) ON DELETE CASCADE NOT NULL,
+  following_id UUID REFERENCES public.profiles(id) ON DELETE CASCADE NOT NULL,
   created_at TIMESTAMPTZ DEFAULT NOW(),
   PRIMARY KEY (follower_id, following_id),
   CONSTRAINT chk_social_follows_no_self CHECK (follower_id <> following_id)
 );
 
--- 1b. Performance Indexes
-CREATE INDEX IF NOT EXISTS idx_sessions_user_date ON sessions(user_id, date DESC);
-CREATE INDEX IF NOT EXISTS idx_bankroll_accounts_user_id ON bankroll_accounts(user_id);
-CREATE INDEX IF NOT EXISTS idx_bankroll_tx_user_date ON bankroll_transactions(user_id, date DESC);
-CREATE INDEX IF NOT EXISTS idx_bankroll_transactions_account_id ON bankroll_transactions(account_id);
-CREATE INDEX IF NOT EXISTS idx_goals_user_created ON goals(user_id, created_at DESC);
-CREATE INDEX IF NOT EXISTS idx_social_posts_created_at ON social_posts(created_at DESC);
-CREATE INDEX IF NOT EXISTS idx_social_posts_author_id ON social_posts(author_id);
-CREATE INDEX IF NOT EXISTS idx_social_comments_post_id ON social_comments(post_id);
-CREATE INDEX IF NOT EXISTS idx_social_comments_author_id ON social_comments(author_id);
-CREATE INDEX IF NOT EXISTS idx_social_kudos_post_id ON social_kudos(post_id);
-CREATE INDEX IF NOT EXISTS idx_social_kudos_user_id ON social_kudos(user_id);
-CREATE INDEX IF NOT EXISTS idx_social_follows_following ON social_follows(following_id);
+-- 1b. Performance & Integrity Indexes
+CREATE UNIQUE INDEX IF NOT EXISTS idx_profiles_username_lower ON public.profiles (lower(username));
+CREATE INDEX IF NOT EXISTS idx_profiles_created_at ON public.profiles (created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_profiles_username_trgm ON public.profiles USING gin (username extensions.gin_trgm_ops);
+CREATE INDEX IF NOT EXISTS idx_profiles_display_name_trgm ON public.profiles USING gin (display_name extensions.gin_trgm_ops);
 
--- 2. Enable Row Level Security (RLS)
-ALTER TABLE profiles ENABLE ROW LEVEL SECURITY;
-ALTER TABLE sessions ENABLE ROW LEVEL SECURITY;
-ALTER TABLE bankroll_accounts ENABLE ROW LEVEL SECURITY;
-ALTER TABLE bankroll_transactions ENABLE ROW LEVEL SECURITY;
-ALTER TABLE goals ENABLE ROW LEVEL SECURITY;
-ALTER TABLE social_posts ENABLE ROW LEVEL SECURITY;
-ALTER TABLE social_comments ENABLE ROW LEVEL SECURITY;
-ALTER TABLE social_kudos ENABLE ROW LEVEL SECURITY;
-ALTER TABLE social_follows ENABLE ROW LEVEL SECURITY;
+CREATE INDEX IF NOT EXISTS idx_sessions_user_date_created ON public.sessions (user_id, date DESC, created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_bankroll_accounts_user_id ON public.bankroll_accounts (user_id);
+CREATE INDEX IF NOT EXISTS idx_bankroll_tx_user_date_created ON public.bankroll_transactions (user_id, date DESC, created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_bankroll_transactions_account_id ON public.bankroll_transactions (account_id);
+CREATE INDEX IF NOT EXISTS idx_bankroll_tx_session_id ON public.bankroll_transactions (session_id) WHERE session_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_bankroll_tx_transfer_group_id ON public.bankroll_transactions (transfer_group_id) WHERE transfer_group_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_goals_user_created ON public.goals (user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_social_posts_public_created ON public.social_posts (created_at DESC, id DESC) WHERE is_public = true;
+CREATE INDEX IF NOT EXISTS idx_social_posts_author_id ON public.social_posts (author_id);
+CREATE INDEX IF NOT EXISTS idx_social_comments_post_created ON public.social_comments (post_id, created_at ASC);
+CREATE INDEX IF NOT EXISTS idx_social_comments_author_id ON public.social_comments (author_id);
+CREATE INDEX IF NOT EXISTS idx_social_kudos_user_id ON public.social_kudos (user_id);
+CREATE INDEX IF NOT EXISTS idx_social_follows_following ON public.social_follows (following_id);
 
--- 3. RLS Policies (Optimized with TO authenticated and (SELECT auth.uid()))
+-- 2. Internal Security Helper Functions (Non-Exposed `private` Schema)
+CREATE OR REPLACE FUNCTION private.is_active_user()
+RETURNS BOOLEAN
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+  SELECT EXISTS (
+    SELECT 1 FROM public.profiles WHERE id = (SELECT auth.uid())
+  );
+$$;
+
+REVOKE ALL ON FUNCTION private.is_active_user() FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION private.is_active_user() TO authenticated, service_role;
+
+CREATE OR REPLACE FUNCTION private.is_demo_user(target_id UUID)
+RETURNS BOOLEAN
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+  SELECT COALESCE(
+    (SELECT demo_status = 'active' FROM public.user_private_config WHERE user_id = target_id),
+    false
+  );
+$$;
+
+REVOKE ALL ON FUNCTION private.is_demo_user(UUID) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION private.is_demo_user(UUID) TO authenticated, service_role;
+
+CREATE OR REPLACE FUNCTION private.is_cleared_user(target_id UUID)
+RETURNS BOOLEAN
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+  SELECT COALESCE(
+    (SELECT demo_status = 'cleared' FROM public.user_private_config WHERE user_id = target_id),
+    false
+  );
+$$;
+
+REVOKE ALL ON FUNCTION private.is_cleared_user(UUID) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION private.is_cleared_user(UUID) TO authenticated, service_role;
+
+-- 3. Enable Row Level Security (RLS)
+ALTER TABLE public.profiles ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.user_private_config ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.sessions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.bankroll_accounts ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.bankroll_transactions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.goals ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.social_posts ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.social_comments ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.social_kudos ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.social_follows ENABLE ROW LEVEL SECURITY;
+
+-- 4. RLS Policies (Optimized with TO authenticated and (SELECT auth.uid()))
 
 -- Profiles
-DROP POLICY IF EXISTS "Profiles viewable by authenticated users" ON profiles;
-CREATE POLICY "Profiles viewable by authenticated users" ON profiles FOR SELECT TO authenticated USING (true);
-DROP POLICY IF EXISTS "Users can insert their own profile." ON profiles;
-CREATE POLICY "Users can insert their own profile." ON profiles FOR INSERT TO authenticated WITH CHECK ((SELECT auth.uid()) = id);
-DROP POLICY IF EXISTS "Users can update their own profile." ON profiles;
-CREATE POLICY "Users can update their own profile." ON profiles FOR UPDATE TO authenticated USING ((SELECT auth.uid()) = id) WITH CHECK ((SELECT auth.uid()) = id);
+DROP POLICY IF EXISTS "Profiles viewable by authenticated users" ON public.profiles;
+CREATE POLICY "Profiles viewable by authenticated users" ON public.profiles FOR SELECT TO authenticated USING (
+  private.is_active_user()
+  AND (id = (SELECT auth.uid()) OR NOT private.is_demo_user(id))
+);
+DROP POLICY IF EXISTS "Users can insert their own profile." ON public.profiles;
+CREATE POLICY "Users can insert their own profile." ON public.profiles FOR INSERT TO authenticated WITH CHECK ((SELECT auth.uid()) = id);
+DROP POLICY IF EXISTS "Users can update their own profile." ON public.profiles;
+CREATE POLICY "Users can update their own profile." ON public.profiles FOR UPDATE TO authenticated USING ((SELECT auth.uid()) = id) WITH CHECK ((SELECT auth.uid()) = id);
+
+-- User Private Config
+DROP POLICY IF EXISTS "Users can view their own private config." ON public.user_private_config;
+CREATE POLICY "Users can view their own private config." ON public.user_private_config FOR SELECT TO authenticated USING ((SELECT auth.uid()) = user_id);
+DROP POLICY IF EXISTS "Users can insert their own private config." ON public.user_private_config;
+CREATE POLICY "Users can insert their own private config." ON public.user_private_config FOR INSERT TO authenticated WITH CHECK ((SELECT auth.uid()) = user_id);
+DROP POLICY IF EXISTS "Users can update their own private config." ON public.user_private_config;
+CREATE POLICY "Users can update their own private config." ON public.user_private_config FOR UPDATE TO authenticated USING ((SELECT auth.uid()) = user_id) WITH CHECK ((SELECT auth.uid()) = user_id);
 
 -- Sessions
-DROP POLICY IF EXISTS "Users can view their own sessions." ON sessions;
-CREATE POLICY "Users can view their own sessions." ON sessions FOR SELECT TO authenticated USING ((SELECT auth.uid()) = user_id);
-DROP POLICY IF EXISTS "Users can insert their own sessions." ON sessions;
-CREATE POLICY "Users can insert their own sessions." ON sessions FOR INSERT TO authenticated WITH CHECK ((SELECT auth.uid()) = user_id);
-DROP POLICY IF EXISTS "Users can update their own sessions." ON sessions;
-CREATE POLICY "Users can update their own sessions." ON sessions FOR UPDATE TO authenticated USING ((SELECT auth.uid()) = user_id) WITH CHECK ((SELECT auth.uid()) = user_id);
-DROP POLICY IF EXISTS "Users can delete their own sessions." ON sessions;
-CREATE POLICY "Users can delete their own sessions." ON sessions FOR DELETE TO authenticated USING ((SELECT auth.uid()) = user_id);
+DROP POLICY IF EXISTS "Users can view their own sessions." ON public.sessions;
+CREATE POLICY "Users can view their own sessions." ON public.sessions FOR SELECT TO authenticated USING ((SELECT auth.uid()) = user_id);
+DROP POLICY IF EXISTS "Users can insert their own sessions." ON public.sessions;
+CREATE POLICY "Users can insert their own sessions." ON public.sessions FOR INSERT TO authenticated WITH CHECK ((SELECT auth.uid()) = user_id);
+DROP POLICY IF EXISTS "Users can update their own sessions." ON public.sessions;
+CREATE POLICY "Users can update their own sessions." ON public.sessions FOR UPDATE TO authenticated USING ((SELECT auth.uid()) = user_id) WITH CHECK ((SELECT auth.uid()) = user_id);
+DROP POLICY IF EXISTS "Users can delete their own sessions." ON public.sessions;
+CREATE POLICY "Users can delete their own sessions." ON public.sessions FOR DELETE TO authenticated USING ((SELECT auth.uid()) = user_id);
 
 -- Bankroll Accounts
-DROP POLICY IF EXISTS "Users can view their own accounts." ON bankroll_accounts;
-CREATE POLICY "Users can view their own accounts." ON bankroll_accounts FOR SELECT TO authenticated USING ((SELECT auth.uid()) = user_id);
-DROP POLICY IF EXISTS "Users can insert their own accounts." ON bankroll_accounts;
-CREATE POLICY "Users can insert their own accounts." ON bankroll_accounts FOR INSERT TO authenticated WITH CHECK ((SELECT auth.uid()) = user_id);
-DROP POLICY IF EXISTS "Users can update their own accounts." ON bankroll_accounts;
-CREATE POLICY "Users can update their own accounts." ON bankroll_accounts FOR UPDATE TO authenticated USING ((SELECT auth.uid()) = user_id) WITH CHECK ((SELECT auth.uid()) = user_id);
-DROP POLICY IF EXISTS "Users can delete their own accounts." ON bankroll_accounts;
-CREATE POLICY "Users can delete their own accounts." ON bankroll_accounts FOR DELETE TO authenticated USING ((SELECT auth.uid()) = user_id);
+DROP POLICY IF EXISTS "Users can view their own accounts." ON public.bankroll_accounts;
+CREATE POLICY "Users can view their own accounts." ON public.bankroll_accounts FOR SELECT TO authenticated USING ((SELECT auth.uid()) = user_id);
+DROP POLICY IF EXISTS "Users can insert their own accounts." ON public.bankroll_accounts;
+CREATE POLICY "Users can insert their own accounts." ON public.bankroll_accounts FOR INSERT TO authenticated WITH CHECK ((SELECT auth.uid()) = user_id);
+DROP POLICY IF EXISTS "Users can update their own accounts." ON public.bankroll_accounts;
+CREATE POLICY "Users can update their own accounts." ON public.bankroll_accounts FOR UPDATE TO authenticated USING ((SELECT auth.uid()) = user_id) WITH CHECK ((SELECT auth.uid()) = user_id);
+DROP POLICY IF EXISTS "Users can delete their own accounts." ON public.bankroll_accounts;
+CREATE POLICY "Users can delete their own accounts." ON public.bankroll_accounts FOR DELETE TO authenticated USING ((SELECT auth.uid()) = user_id);
 
--- Bankroll Transactions (enforces ownership of both row and target account_id)
-DROP POLICY IF EXISTS "Users can view their own transactions." ON bankroll_transactions;
-CREATE POLICY "Users can view their own transactions." ON bankroll_transactions FOR SELECT TO authenticated USING ((SELECT auth.uid()) = user_id);
-DROP POLICY IF EXISTS "Users can insert their own transactions." ON bankroll_transactions;
-CREATE POLICY "Users can insert their own transactions." ON bankroll_transactions FOR INSERT TO authenticated WITH CHECK (
+-- Bankroll Transactions (enforces ownership + ledger trigger restricts writes to atomic RPCs)
+DROP POLICY IF EXISTS "Users can view their own transactions." ON public.bankroll_transactions;
+CREATE POLICY "Users can view their own transactions." ON public.bankroll_transactions FOR SELECT TO authenticated USING ((SELECT auth.uid()) = user_id);
+DROP POLICY IF EXISTS "Users can insert their own transactions." ON public.bankroll_transactions;
+CREATE POLICY "Users can insert their own transactions." ON public.bankroll_transactions FOR INSERT TO authenticated WITH CHECK (
   (SELECT auth.uid()) = user_id
   AND EXISTS (SELECT 1 FROM public.bankroll_accounts a WHERE a.id = account_id AND a.user_id = (SELECT auth.uid()))
 );
-DROP POLICY IF EXISTS "Users can update their own transactions." ON bankroll_transactions;
-CREATE POLICY "Users can update their own transactions." ON bankroll_transactions FOR UPDATE TO authenticated USING ((SELECT auth.uid()) = user_id) WITH CHECK (
+DROP POLICY IF EXISTS "Users can update their own transactions." ON public.bankroll_transactions;
+CREATE POLICY "Users can update their own transactions." ON public.bankroll_transactions FOR UPDATE TO authenticated USING ((SELECT auth.uid()) = user_id) WITH CHECK (
   (SELECT auth.uid()) = user_id
   AND EXISTS (SELECT 1 FROM public.bankroll_accounts a WHERE a.id = account_id AND a.user_id = (SELECT auth.uid()))
 );
-DROP POLICY IF EXISTS "Users can delete their own transactions." ON bankroll_transactions;
-CREATE POLICY "Users can delete their own transactions." ON bankroll_transactions FOR DELETE TO authenticated USING ((SELECT auth.uid()) = user_id);
+DROP POLICY IF EXISTS "Users can delete their own transactions." ON public.bankroll_transactions;
+CREATE POLICY "Users can delete their own transactions." ON public.bankroll_transactions FOR DELETE TO authenticated USING ((SELECT auth.uid()) = user_id);
 
 -- Goals
-DROP POLICY IF EXISTS "Users can view their own goals." ON goals;
-CREATE POLICY "Users can view their own goals." ON goals FOR SELECT TO authenticated USING ((SELECT auth.uid()) = user_id);
-DROP POLICY IF EXISTS "Users can insert their own goals." ON goals;
-CREATE POLICY "Users can insert their own goals." ON goals FOR INSERT TO authenticated WITH CHECK ((SELECT auth.uid()) = user_id);
-DROP POLICY IF EXISTS "Users can update their own goals." ON goals;
-CREATE POLICY "Users can update their own goals." ON goals FOR UPDATE TO authenticated USING ((SELECT auth.uid()) = user_id) WITH CHECK ((SELECT auth.uid()) = user_id);
-DROP POLICY IF EXISTS "Users can delete their own goals." ON goals;
-CREATE POLICY "Users can delete their own goals." ON goals FOR DELETE TO authenticated USING ((SELECT auth.uid()) = user_id);
+DROP POLICY IF EXISTS "Users can view their own goals." ON public.goals;
+CREATE POLICY "Users can view their own goals." ON public.goals FOR SELECT TO authenticated USING ((SELECT auth.uid()) = user_id);
+DROP POLICY IF EXISTS "Users can insert their own goals." ON public.goals;
+CREATE POLICY "Users can insert their own goals." ON public.goals FOR INSERT TO authenticated WITH CHECK ((SELECT auth.uid()) = user_id);
+DROP POLICY IF EXISTS "Users can update their own goals." ON public.goals;
+CREATE POLICY "Users can update their own goals." ON public.goals FOR UPDATE TO authenticated USING ((SELECT auth.uid()) = user_id) WITH CHECK ((SELECT auth.uid()) = user_id);
+DROP POLICY IF EXISTS "Users can delete their own goals." ON public.goals;
+CREATE POLICY "Users can delete their own goals." ON public.goals FOR DELETE TO authenticated USING ((SELECT auth.uid()) = user_id);
 
 -- Social Posts
-DROP POLICY IF EXISTS "Public posts viewable by authenticated" ON social_posts;
-CREATE POLICY "Public posts viewable by authenticated" ON social_posts FOR SELECT TO authenticated USING (is_public = true OR (SELECT auth.uid()) = author_id);
-DROP POLICY IF EXISTS "Users can insert their own posts." ON social_posts;
-CREATE POLICY "Users can insert their own posts." ON social_posts FOR INSERT TO authenticated WITH CHECK ((SELECT auth.uid()) = author_id);
-DROP POLICY IF EXISTS "Users can update their own posts." ON social_posts;
-CREATE POLICY "Users can update their own posts." ON social_posts FOR UPDATE TO authenticated USING ((SELECT auth.uid()) = author_id) WITH CHECK ((SELECT auth.uid()) = author_id);
-DROP POLICY IF EXISTS "Users can delete their own posts." ON social_posts;
-CREATE POLICY "Users can delete their own posts." ON social_posts FOR DELETE TO authenticated USING ((SELECT auth.uid()) = author_id);
-
--- Social Comments (verified against parent post visibility)
-DROP POLICY IF EXISTS "Comments viewable by authenticated" ON social_comments;
-CREATE POLICY "Comments viewable by authenticated" ON social_comments FOR SELECT TO authenticated USING (
-  EXISTS (SELECT 1 FROM public.social_posts sp WHERE sp.id = social_comments.post_id AND (sp.is_public = true OR sp.author_id = (SELECT auth.uid())))
+DROP POLICY IF EXISTS "Public posts viewable by authenticated" ON public.social_posts;
+CREATE POLICY "Public posts viewable by authenticated" ON public.social_posts FOR SELECT TO authenticated USING (
+  private.is_active_user()
+  AND (author_id = (SELECT auth.uid()) OR (is_public = true AND NOT private.is_demo_user(author_id)))
 );
-DROP POLICY IF EXISTS "Users can insert their own comments." ON social_comments;
-CREATE POLICY "Users can insert their own comments." ON social_comments FOR INSERT TO authenticated WITH CHECK (
+DROP POLICY IF EXISTS "Users can insert their own posts." ON public.social_posts;
+CREATE POLICY "Users can insert their own posts." ON public.social_posts FOR INSERT TO authenticated WITH CHECK (
   (SELECT auth.uid()) = author_id
-  AND EXISTS (SELECT 1 FROM public.social_posts sp WHERE sp.id = social_comments.post_id AND (sp.is_public = true OR sp.author_id = (SELECT auth.uid())))
+  AND private.is_cleared_user((SELECT auth.uid()))
 );
-DROP POLICY IF EXISTS "Users can update their own comments." ON social_comments;
-CREATE POLICY "Users can update their own comments." ON social_comments FOR UPDATE TO authenticated USING ((SELECT auth.uid()) = author_id) WITH CHECK ((SELECT auth.uid()) = author_id);
-DROP POLICY IF EXISTS "Users can delete their own comments." ON social_comments;
-CREATE POLICY "Users can delete their own comments." ON social_comments FOR DELETE TO authenticated USING (
+DROP POLICY IF EXISTS "Users can update their own posts." ON public.social_posts;
+CREATE POLICY "Users can update their own posts." ON public.social_posts FOR UPDATE TO authenticated USING ((SELECT auth.uid()) = author_id) WITH CHECK ((SELECT auth.uid()) = author_id);
+DROP POLICY IF EXISTS "Users can delete their own posts." ON public.social_posts;
+CREATE POLICY "Users can delete their own posts." ON public.social_posts FOR DELETE TO authenticated USING ((SELECT auth.uid()) = author_id);
+
+-- Social Comments
+DROP POLICY IF EXISTS "Comments viewable by authenticated" ON public.social_comments;
+CREATE POLICY "Comments viewable by authenticated" ON public.social_comments FOR SELECT TO authenticated USING (
+  private.is_active_user()
+  AND EXISTS (
+    SELECT 1 FROM public.social_posts sp
+    WHERE sp.id = social_comments.post_id
+      AND (sp.author_id = (SELECT auth.uid()) OR (sp.is_public = true AND NOT private.is_demo_user(sp.author_id)))
+  )
+);
+DROP POLICY IF EXISTS "Users can insert their own comments." ON public.social_comments;
+CREATE POLICY "Users can insert their own comments." ON public.social_comments FOR INSERT TO authenticated WITH CHECK (
+  (SELECT auth.uid()) = author_id
+  AND private.is_cleared_user((SELECT auth.uid()))
+  AND EXISTS (
+    SELECT 1 FROM public.social_posts sp
+    WHERE sp.id = social_comments.post_id
+      AND (sp.author_id = (SELECT auth.uid()) OR (sp.is_public = true AND NOT private.is_demo_user(sp.author_id)))
+  )
+);
+DROP POLICY IF EXISTS "Users can update their own comments." ON public.social_comments;
+CREATE POLICY "Users can update their own comments." ON public.social_comments FOR UPDATE TO authenticated USING ((SELECT auth.uid()) = author_id) WITH CHECK (
+  (SELECT auth.uid()) = author_id
+  AND EXISTS (
+    SELECT 1 FROM public.social_posts sp
+    WHERE sp.id = social_comments.post_id
+      AND (sp.author_id = (SELECT auth.uid()) OR (sp.is_public = true AND NOT private.is_demo_user(sp.author_id)))
+  )
+);
+DROP POLICY IF EXISTS "Users can delete their own comments." ON public.social_comments;
+CREATE POLICY "Users can delete their own comments." ON public.social_comments FOR DELETE TO authenticated USING (
   (SELECT auth.uid()) = author_id OR EXISTS (SELECT 1 FROM public.social_posts sp WHERE sp.id = post_id AND sp.author_id = (SELECT auth.uid()))
 );
 
--- Social Kudos (verified against parent post visibility)
-DROP POLICY IF EXISTS "Kudos viewable by authenticated" ON social_kudos;
-CREATE POLICY "Kudos viewable by authenticated" ON social_kudos FOR SELECT TO authenticated USING (
-  EXISTS (SELECT 1 FROM public.social_posts sp WHERE sp.id = social_kudos.post_id AND (sp.is_public = true OR sp.author_id = (SELECT auth.uid())))
+-- Social Kudos
+DROP POLICY IF EXISTS "Kudos viewable by authenticated" ON public.social_kudos;
+CREATE POLICY "Kudos viewable by authenticated" ON public.social_kudos FOR SELECT TO authenticated USING (
+  private.is_active_user()
+  AND EXISTS (
+    SELECT 1 FROM public.social_posts sp
+    WHERE sp.id = social_kudos.post_id
+      AND (sp.author_id = (SELECT auth.uid()) OR (sp.is_public = true AND NOT private.is_demo_user(sp.author_id)))
+  )
 );
-DROP POLICY IF EXISTS "Users can insert their own kudos." ON social_kudos;
-CREATE POLICY "Users can insert their own kudos." ON social_kudos FOR INSERT TO authenticated WITH CHECK (
+DROP POLICY IF EXISTS "Users can insert their own kudos." ON public.social_kudos;
+CREATE POLICY "Users can insert their own kudos." ON public.social_kudos FOR INSERT TO authenticated WITH CHECK (
   (SELECT auth.uid()) = user_id
-  AND EXISTS (SELECT 1 FROM public.social_posts sp WHERE sp.id = social_kudos.post_id AND (sp.is_public = true OR sp.author_id = (SELECT auth.uid())))
+  AND private.is_cleared_user((SELECT auth.uid()))
+  AND EXISTS (
+    SELECT 1 FROM public.social_posts sp
+    WHERE sp.id = social_kudos.post_id
+      AND (sp.author_id = (SELECT auth.uid()) OR (sp.is_public = true AND NOT private.is_demo_user(sp.author_id)))
+  )
 );
-DROP POLICY IF EXISTS "Users can delete their own kudos." ON social_kudos;
-CREATE POLICY "Users can delete their own kudos." ON social_kudos FOR DELETE TO authenticated USING ((SELECT auth.uid()) = user_id);
+DROP POLICY IF EXISTS "Users can delete their own kudos." ON public.social_kudos;
+CREATE POLICY "Users can delete their own kudos." ON public.social_kudos FOR DELETE TO authenticated USING ((SELECT auth.uid()) = user_id);
 
 -- Social Follows
-DROP POLICY IF EXISTS "Follows viewable by authenticated" ON social_follows;
-CREATE POLICY "Follows viewable by authenticated" ON social_follows FOR SELECT TO authenticated USING (true);
-DROP POLICY IF EXISTS "Users can insert their own follows." ON social_follows;
-CREATE POLICY "Users can insert their own follows." ON social_follows FOR INSERT TO authenticated WITH CHECK ((SELECT auth.uid()) = follower_id);
-DROP POLICY IF EXISTS "Users can delete their own follows." ON social_follows;
-CREATE POLICY "Users can delete their own follows." ON social_follows FOR DELETE TO authenticated USING ((SELECT auth.uid()) = follower_id);
+DROP POLICY IF EXISTS "Follows viewable by authenticated" ON public.social_follows;
+CREATE POLICY "Follows viewable by authenticated" ON public.social_follows FOR SELECT TO authenticated USING (private.is_active_user());
+DROP POLICY IF EXISTS "Users can insert their own follows." ON public.social_follows;
+CREATE POLICY "Users can insert their own follows." ON public.social_follows FOR INSERT TO authenticated WITH CHECK (
+  (SELECT auth.uid()) = follower_id
+  AND private.is_cleared_user((SELECT auth.uid()))
+);
+DROP POLICY IF EXISTS "Users can delete their own follows." ON public.social_follows;
+CREATE POLICY "Users can delete their own follows." ON public.social_follows FOR DELETE TO authenticated USING ((SELECT auth.uid()) = follower_id);
 
--- 4. Auth Trigger
+-- 5. Triggers
+
 CREATE OR REPLACE FUNCTION public.handle_new_user()
-RETURNS trigger
+RETURNS TRIGGER
 LANGUAGE plpgsql
-SECURITY DEFINER SET search_path = public
+SECURITY DEFINER
+SET search_path = public
 AS $$
 DECLARE
   base_username TEXT;
   final_username TEXT;
+  v_display_name TEXT;
+  v_avatar TEXT;
+  v_attempt INT := 0;
 BEGIN
   base_username := lower(regexp_replace(
-    coalesce(new.raw_user_meta_data->>'user_name', split_part(new.email, '@', 1), 'player'),
+    coalesce(new.raw_user_meta_data->>'full_name', new.raw_user_meta_data->>'name', ''),
     '[^a-zA-Z0-9_]', '', 'g'
   ));
+
   IF char_length(base_username) < 3 THEN
-    base_username := 'player';
+    base_username := 'grinder_' || substr(md5(new.id::text), 1, 6);
+  ELSE
+    base_username := substr(base_username, 1, 22);
   END IF;
-  base_username := substr(base_username, 1, 22);
+
+  v_display_name := NULLIF(left(btrim(coalesce(
+    new.raw_user_meta_data->>'full_name',
+    new.raw_user_meta_data->>'name',
+    ''
+  )), 80), '');
+
+  v_avatar := new.raw_user_meta_data->>'avatar_url';
+  IF v_avatar IS NOT NULL AND (
+    char_length(v_avatar) > 500
+    OR v_avatar !~ '^https://(lh3\.googleusercontent\.com|api\.dicebear\.com|flreusotdfnybdsvtnop\.supabase\.co)/'
+  ) THEN
+    v_avatar := NULL;
+  END IF;
 
   final_username := base_username;
-  WHILE EXISTS (SELECT 1 FROM public.profiles WHERE username = final_username) LOOP
-    final_username := base_username || '_' || substr(md5(random()::text || new.id::text), 1, 6);
+
+  LOOP
+    v_attempt := v_attempt + 1;
+    BEGIN
+      INSERT INTO public.profiles (id, username, display_name, avatar_url, display_currency)
+      VALUES (
+        new.id,
+        final_username,
+        coalesce(v_display_name, final_username),
+        v_avatar,
+        'EUR'
+      )
+      ON CONFLICT (id) DO NOTHING;
+
+      EXIT;
+    EXCEPTION WHEN unique_violation THEN
+      IF v_attempt >= 10 THEN
+        final_username := 'grinder_' || substr(md5(new.id::text || clock_timestamp()::text || v_attempt::text), 1, 12);
+      ELSE
+        final_username := substr(base_username, 1, 22) || '_' || substr(md5(random()::text || new.id::text || v_attempt::text), 1, 6);
+      END IF;
+    END;
   END LOOP;
 
-  INSERT INTO public.profiles (id, username, display_name, avatar_url)
-  VALUES (
-    new.id,
-    final_username,
-    coalesce(new.raw_user_meta_data->>'full_name', new.raw_user_meta_data->>'name', final_username),
-    new.raw_user_meta_data->>'avatar_url'
-  )
-  ON CONFLICT (id) DO NOTHING;
+  INSERT INTO public.user_private_config (user_id)
+  VALUES (new.id)
+  ON CONFLICT (user_id) DO NOTHING;
 
   RETURN new;
 END;
 $$;
 
-REVOKE EXECUTE ON FUNCTION public.handle_new_user() FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.handle_new_user() FROM PUBLIC, anon, authenticated;
 
 DROP TRIGGER IF EXISTS on_auth_user_created ON auth.users;
 CREATE TRIGGER on_auth_user_created
   AFTER INSERT ON auth.users
   FOR EACH ROW EXECUTE PROCEDURE public.handle_new_user();
 
--- ============================================================
--- 5. Transactional & Privacy-Aware RPC Functions
--- ============================================================
+CREATE OR REPLACE FUNCTION public.protect_private_config()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SET search_path = public
+AS $$
+BEGIN
+  IF current_user = 'authenticated' THEN
+    IF TG_OP = 'INSERT' THEN
+      IF NEW.demo_status IS DISTINCT FROM 'uninitialized'
+         AND current_setting('grindhub.allow_demo_transition', true) IS DISTINCT FROM 'true' THEN
+        RAISE EXCEPTION 'Direct demo_status modification prohibited';
+      END IF;
+      IF NEW.achievement_dates IS DISTINCT FROM '{}'::jsonb
+         AND current_setting('grindhub.allow_achievement_update', true) IS DISTINCT FROM 'true' THEN
+        RAISE EXCEPTION 'Direct achievement_dates modification prohibited';
+      END IF;
+    ELSIF TG_OP = 'UPDATE' THEN
+      IF NEW.demo_status IS DISTINCT FROM OLD.demo_status
+         AND current_setting('grindhub.allow_demo_transition', true) IS DISTINCT FROM 'true' THEN
+        RAISE EXCEPTION 'Direct demo_status modification prohibited';
+      END IF;
+      IF NEW.achievement_dates IS DISTINCT FROM OLD.achievement_dates
+         AND current_setting('grindhub.allow_achievement_update', true) IS DISTINCT FROM 'true' THEN
+        RAISE EXCEPTION 'Direct achievement_dates modification prohibited';
+      END IF;
+    END IF;
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.protect_private_config() FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.protect_private_config() TO authenticated, service_role;
+
+DROP TRIGGER IF EXISTS trg_protect_private_config ON public.user_private_config;
+CREATE TRIGGER trg_protect_private_config
+  BEFORE INSERT OR UPDATE ON public.user_private_config
+  FOR EACH ROW
+  EXECUTE FUNCTION public.protect_private_config();
+
+CREATE OR REPLACE FUNCTION public.protect_profile_achievements()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SET search_path = public
+AS $$
+BEGIN
+  IF current_user = 'authenticated'
+     AND NEW.achievements IS DISTINCT FROM OLD.achievements
+     AND current_setting('grindhub.allow_achievement_update', true) IS DISTINCT FROM 'true' THEN
+    RAISE EXCEPTION 'Direct achievements modification prohibited';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.protect_profile_achievements() FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.protect_profile_achievements() TO authenticated, service_role;
+
+DROP TRIGGER IF EXISTS trg_protect_profile_achievements ON public.profiles;
+CREATE TRIGGER trg_protect_profile_achievements
+  BEFORE UPDATE OF achievements ON public.profiles
+  FOR EACH ROW
+  EXECUTE FUNCTION public.protect_profile_achievements();
 
 CREATE OR REPLACE FUNCTION public.protect_bankroll_balance()
 RETURNS TRIGGER
@@ -293,52 +521,247 @@ LANGUAGE plpgsql
 SET search_path = public
 AS $$
 BEGIN
-  IF NEW.balance IS DISTINCT FROM OLD.balance
-     AND current_user = 'authenticated'
-     AND current_setting('grindhub.allow_balance_update', true) IS DISTINCT FROM 'true' THEN
-    RAISE EXCEPTION 'Direct balance modification prohibited';
+  IF current_user = 'authenticated'
+     AND current_setting('grindhub.allow_ledger_write', true) IS DISTINCT FROM 'true' THEN
+    IF TG_OP = 'INSERT' AND NEW.balance IS DISTINCT FROM 0 THEN
+      RAISE EXCEPTION 'Direct non-zero initial balance prohibited; use create_bankroll_account';
+    ELSIF TG_OP = 'UPDATE' AND NEW.balance IS DISTINCT FROM OLD.balance THEN
+      RAISE EXCEPTION 'Direct balance modification prohibited';
+    END IF;
   END IF;
   RETURN NEW;
 END;
 $$;
 
+REVOKE ALL ON FUNCTION public.protect_bankroll_balance() FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.protect_bankroll_balance() TO authenticated, service_role;
+
 DROP TRIGGER IF EXISTS trg_protect_bankroll_balance ON public.bankroll_accounts;
 CREATE TRIGGER trg_protect_bankroll_balance
-  BEFORE UPDATE OF balance ON public.bankroll_accounts
+  BEFORE INSERT OR UPDATE OF balance ON public.bankroll_accounts
   FOR EACH ROW
   EXECUTE FUNCTION public.protect_bankroll_balance();
 
-REVOKE ALL ON FUNCTION public.protect_bankroll_balance() FROM PUBLIC, anon;
+CREATE OR REPLACE FUNCTION public.protect_bankroll_transactions()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+SET search_path = public
+AS $$
+BEGIN
+  IF current_user = 'authenticated'
+     AND current_setting('grindhub.allow_ledger_write', true) IS DISTINCT FROM 'true' THEN
+    RAISE EXCEPTION 'Direct bankroll_transactions mutation prohibited; use ledger RPCs';
+  END IF;
+  IF TG_OP = 'DELETE' THEN
+    RETURN OLD;
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.protect_bankroll_transactions() FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.protect_bankroll_transactions() TO authenticated, service_role;
+
+DROP TRIGGER IF EXISTS trg_protect_bankroll_transactions ON public.bankroll_transactions;
+CREATE TRIGGER trg_protect_bankroll_transactions
+  BEFORE INSERT OR UPDATE OR DELETE ON public.bankroll_transactions
+  FOR EACH ROW
+  EXECUTE FUNCTION public.protect_bankroll_transactions();
+
+-- ============================================================
+-- 6. Atomic Transactional RPCs (SECURITY INVOKER)
+-- ============================================================
+
+CREATE OR REPLACE FUNCTION public.create_bankroll_account(
+  p_platform TEXT,
+  p_name TEXT,
+  p_currency TEXT,
+  p_category TEXT,
+  p_initial_balance NUMERIC DEFAULT 0,
+  p_date TIMESTAMPTZ DEFAULT now()
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY INVOKER
+SET search_path = public
+AS $$
+DECLARE
+  v_uid UUID := (SELECT auth.uid());
+  v_clean_platform TEXT := btrim(COALESCE(p_platform, ''));
+  v_clean_name TEXT := btrim(COALESCE(p_name, ''));
+  v_init NUMERIC := COALESCE(p_initial_balance, 0);
+  v_acc public.bankroll_accounts%ROWTYPE;
+  v_tx public.bankroll_transactions%ROWTYPE;
+  v_tx_json JSONB := NULL;
+BEGIN
+  IF v_uid IS NULL OR NOT private.is_active_user() THEN
+    RAISE EXCEPTION 'Authentication required';
+  END IF;
+  IF char_length(v_clean_platform) < 1 OR char_length(v_clean_platform) > 40 THEN
+    RAISE EXCEPTION 'Platform must be between 1 and 40 characters';
+  END IF;
+  IF char_length(v_clean_name) < 1 OR char_length(v_clean_name) > 100 THEN
+    RAISE EXCEPTION 'Account name must be between 1 and 100 characters';
+  END IF;
+  IF p_currency NOT IN ('EUR', 'USD', 'GBP') THEN
+    RAISE EXCEPTION 'Invalid currency: %', p_currency;
+  END IF;
+  IF p_category NOT IN ('poker_room', 'e_wallet', 'crypto', 'bank_account', 'cash') THEN
+    RAISE EXCEPTION 'Invalid category: %', p_category;
+  END IF;
+  IF v_init = 'NaN'::numeric OR v_init < 0 OR v_init >= 1e12 THEN
+    RAISE EXCEPTION 'Initial balance must be a finite non-negative number';
+  END IF;
+
+  PERFORM set_config('grindhub.allow_ledger_write', 'true', true);
+
+  INSERT INTO public.bankroll_accounts (user_id, platform, name, balance, currency, category)
+  VALUES (v_uid, v_clean_platform, v_clean_name, v_init, p_currency, p_category)
+  RETURNING * INTO v_acc;
+
+  IF v_init > 0 THEN
+    INSERT INTO public.bankroll_transactions (user_id, account_id, type, amount, date, notes)
+    VALUES (v_uid, v_acc.id, 'deposit', v_init, COALESCE(p_date, now()), 'Initial Balance')
+    RETURNING * INTO v_tx;
+    v_tx_json := row_to_json(v_tx)::jsonb;
+  END IF;
+
+  PERFORM set_config('grindhub.allow_ledger_write', 'false', true);
+
+  RETURN jsonb_build_object(
+    'account', row_to_json(v_acc)::jsonb,
+    'initialTransaction', v_tx_json
+  );
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.create_bankroll_account(TEXT, TEXT, TEXT, TEXT, NUMERIC, TIMESTAMPTZ) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.create_bankroll_account(TEXT, TEXT, TEXT, TEXT, NUMERIC, TIMESTAMPTZ) TO authenticated, service_role;
+
+CREATE OR REPLACE FUNCTION public.delete_bankroll_account(p_account_id UUID)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY INVOKER
+SET search_path = public
+AS $$
+DECLARE
+  v_uid UUID := (SELECT auth.uid());
+  v_tids UUID[] := '{}'::uuid[];
+  v_deleted_tx_ids UUID[] := '{}'::uuid[];
+  v_decoupled_tx_ids UUID[] := '{}'::uuid[];
+BEGIN
+  IF v_uid IS NULL OR NOT private.is_active_user() THEN
+    RAISE EXCEPTION 'Authentication required';
+  END IF;
+
+  PERFORM 1
+  FROM public.bankroll_accounts
+  WHERE id = p_account_id AND user_id = v_uid
+  FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Account % not found or unauthorized', p_account_id;
+  END IF;
+
+  SELECT COALESCE(array_agg(DISTINCT transfer_group_id), '{}'::uuid[])
+  INTO v_tids
+  FROM public.bankroll_transactions
+  WHERE account_id = p_account_id
+    AND user_id = v_uid
+    AND transfer_group_id IS NOT NULL;
+
+  PERFORM set_config('grindhub.allow_ledger_write', 'true', true);
+
+  -- Cleanly decouple any surviving partner transfer legs on other accounts (preserving their balances)
+  IF array_length(v_tids, 1) > 0 THEN
+    WITH decoupled AS (
+      UPDATE public.bankroll_transactions
+      SET transfer_group_id = NULL
+      WHERE user_id = v_uid
+        AND account_id <> p_account_id
+        AND transfer_group_id = ANY(v_tids)
+      RETURNING id
+    )
+    SELECT COALESCE(array_agg(id), '{}'::uuid[]) INTO v_decoupled_tx_ids FROM decoupled;
+  END IF;
+
+  WITH deleted_txs AS (
+    DELETE FROM public.bankroll_transactions
+    WHERE account_id = p_account_id AND user_id = v_uid
+    RETURNING id
+  )
+  SELECT COALESCE(array_agg(id), '{}'::uuid[]) INTO v_deleted_tx_ids FROM deleted_txs;
+
+  DELETE FROM public.bankroll_accounts
+  WHERE id = p_account_id AND user_id = v_uid;
+
+  PERFORM set_config('grindhub.allow_ledger_write', 'false', true);
+
+  RETURN jsonb_build_object(
+    'deletedAccountId', p_account_id,
+    'deletedTransactionIds', to_jsonb(COALESCE(v_deleted_tx_ids, '{}'::uuid[])),
+    'decoupledTransactionIds', to_jsonb(COALESCE(v_decoupled_tx_ids, '{}'::uuid[]))
+  );
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.delete_bankroll_account(UUID) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.delete_bankroll_account(UUID) TO authenticated, service_role;
 
 CREATE OR REPLACE FUNCTION public.record_bankroll_transaction(
   p_account_id UUID,
   p_type TEXT,
   p_amount NUMERIC,
   p_date TIMESTAMPTZ,
-  p_notes TEXT DEFAULT NULL
+  p_notes TEXT DEFAULT NULL,
+  p_session_id UUID DEFAULT NULL
 )
 RETURNS JSONB
 LANGUAGE plpgsql
-SECURITY INVOKER SET search_path = public
+SECURITY INVOKER
+SET search_path = public
 AS $$
 DECLARE
   v_uid UUID := (SELECT auth.uid());
+  v_cur_bal NUMERIC;
   v_delta NUMERIC;
   v_stored_amount NUMERIC;
-  v_tx public.bankroll_transactions%ROWTYPE;
   v_new_balance NUMERIC;
+  v_tx public.bankroll_transactions%ROWTYPE;
 BEGIN
-  IF v_uid IS NULL THEN
+  IF v_uid IS NULL OR NOT private.is_active_user() THEN
     RAISE EXCEPTION 'Authentication required';
   END IF;
-
-  IF p_type NOT IN ('deposit', 'withdrawal', 'session_result', 'transfer', 'adjustment') THEN
+  IF p_type NOT IN ('deposit', 'withdrawal', 'session_result', 'adjustment') THEN
     RAISE EXCEPTION 'Invalid transaction type: %', p_type;
+  END IF;
+  IF p_amount IS NULL OR p_amount = 'NaN'::numeric OR abs(p_amount) >= 1e12 OR p_amount = 0 THEN
+    RAISE EXCEPTION 'Transaction amount must be a finite non-zero number';
+  END IF;
+  IF p_notes IS NOT NULL AND char_length(p_notes) > 500 THEN
+    RAISE EXCEPTION 'Transaction notes exceed 500 characters';
+  END IF;
+  IF p_session_id IS NOT NULL THEN
+    IF NOT EXISTS (SELECT 1 FROM public.sessions WHERE id = p_session_id AND user_id = v_uid) THEN
+      RAISE EXCEPTION 'Session % not found or unauthorized', p_session_id;
+    END IF;
+  END IF;
+
+  SELECT balance INTO v_cur_bal
+  FROM public.bankroll_accounts
+  WHERE id = p_account_id AND user_id = v_uid
+  FOR UPDATE;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Account % not found or unauthorized', p_account_id;
   END IF;
 
   IF p_type = 'withdrawal' THEN
     v_delta := -abs(p_amount);
     v_stored_amount := abs(p_amount);
+    IF v_cur_bal < abs(p_amount) THEN
+      RAISE EXCEPTION 'Insufficient balance';
+    END IF;
   ELSIF p_type = 'deposit' THEN
     v_delta := abs(p_amount);
     v_stored_amount := abs(p_amount);
@@ -347,21 +770,23 @@ BEGIN
     v_stored_amount := p_amount;
   END IF;
 
-  PERFORM set_config('grindhub.allow_balance_update', 'true', true);
+  IF abs(v_cur_bal + v_delta) >= 1e12 THEN
+    RAISE EXCEPTION 'Resulting account balance out of range';
+  END IF;
+
+  PERFORM set_config('grindhub.allow_ledger_write', 'true', true);
+
   UPDATE public.bankroll_accounts
   SET balance = balance + v_delta,
       updated_at = now()
   WHERE id = p_account_id AND user_id = v_uid
   RETURNING balance INTO v_new_balance;
-  PERFORM set_config('grindhub.allow_balance_update', 'false', true);
 
-  IF NOT FOUND THEN
-    RAISE EXCEPTION 'Account % not found or unauthorized', p_account_id;
-  END IF;
-
-  INSERT INTO public.bankroll_transactions (user_id, account_id, type, amount, date, notes)
-  VALUES (v_uid, p_account_id, p_type, v_stored_amount, p_date, p_notes)
+  INSERT INTO public.bankroll_transactions (user_id, account_id, type, amount, date, notes, session_id)
+  VALUES (v_uid, p_account_id, p_type, v_stored_amount, p_date, NULLIF(btrim(COALESCE(p_notes, '')), ''), p_session_id)
   RETURNING * INTO v_tx;
+
+  PERFORM set_config('grindhub.allow_ledger_write', 'false', true);
 
   RETURN jsonb_build_object(
     'transaction', row_to_json(v_tx)::jsonb,
@@ -370,8 +795,8 @@ BEGIN
 END;
 $$;
 
-REVOKE ALL ON FUNCTION public.record_bankroll_transaction(UUID, TEXT, NUMERIC, TIMESTAMPTZ, TEXT) FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public.record_bankroll_transaction(UUID, TEXT, NUMERIC, TIMESTAMPTZ, TEXT) TO authenticated, service_role;
+REVOKE ALL ON FUNCTION public.record_bankroll_transaction(UUID, TEXT, NUMERIC, TIMESTAMPTZ, TEXT, UUID) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.record_bankroll_transaction(UUID, TEXT, NUMERIC, TIMESTAMPTZ, TEXT, UUID) TO authenticated, service_role;
 
 CREATE OR REPLACE FUNCTION public.record_bankroll_transfer(
   p_from_account_id UUID,
@@ -382,53 +807,75 @@ CREATE OR REPLACE FUNCTION public.record_bankroll_transfer(
 )
 RETURNS JSONB
 LANGUAGE plpgsql
-SECURITY INVOKER SET search_path = public
+SECURITY INVOKER
+SET search_path = public
 AS $$
 DECLARE
   v_uid UUID := (SELECT auth.uid());
-  v_abs NUMERIC := abs(p_amount);
+  v_abs NUMERIC;
   v_tid UUID := gen_random_uuid();
   v_from_name TEXT;
   v_to_name TEXT;
+  v_from_cur_bal NUMERIC;
+  v_to_cur_bal NUMERIC;
   v_from_bal NUMERIC;
   v_to_bal NUMERIC;
   v_out_tx public.bankroll_transactions%ROWTYPE;
   v_in_tx public.bankroll_transactions%ROWTYPE;
   v_suffix TEXT;
 BEGIN
-  IF v_uid IS NULL THEN
+  IF v_uid IS NULL OR NOT private.is_active_user() THEN
     RAISE EXCEPTION 'Authentication required';
   END IF;
   IF p_from_account_id = p_to_account_id THEN
     RAISE EXCEPTION 'Source and destination accounts must differ';
   END IF;
-  IF v_abs <= 0 THEN
-    RAISE EXCEPTION 'Transfer amount must be positive';
+  IF p_amount IS NULL OR p_amount = 'NaN'::numeric OR abs(p_amount) >= 1e12 OR abs(p_amount) <= 0 THEN
+    RAISE EXCEPTION 'Transfer amount must be a finite positive number';
   END IF;
 
-  SELECT name INTO v_from_name FROM public.bankroll_accounts WHERE id = p_from_account_id AND user_id = v_uid;
+  v_abs := abs(p_amount);
+
+  PERFORM 1
+  FROM public.bankroll_accounts
+  WHERE id IN (p_from_account_id, p_to_account_id) AND user_id = v_uid
+  ORDER BY id
+  FOR UPDATE;
+
+  SELECT name, balance INTO v_from_name, v_from_cur_bal
+  FROM public.bankroll_accounts WHERE id = p_from_account_id AND user_id = v_uid;
   IF NOT FOUND THEN RAISE EXCEPTION 'Source account not found or unauthorized'; END IF;
 
-  SELECT name INTO v_to_name FROM public.bankroll_accounts WHERE id = p_to_account_id AND user_id = v_uid;
+  SELECT name, balance INTO v_to_name, v_to_cur_bal
+  FROM public.bankroll_accounts WHERE id = p_to_account_id AND user_id = v_uid;
   IF NOT FOUND THEN RAISE EXCEPTION 'Destination account not found or unauthorized'; END IF;
 
-  PERFORM set_config('grindhub.allow_balance_update', 'true', true);
+  IF v_from_cur_bal < v_abs THEN
+    RAISE EXCEPTION 'Insufficient balance';
+  END IF;
+  IF abs(v_to_cur_bal + v_abs) >= 1e12 THEN
+    RAISE EXCEPTION 'Resulting destination balance out of range';
+  END IF;
+
+  PERFORM set_config('grindhub.allow_ledger_write', 'true', true);
+
   UPDATE public.bankroll_accounts SET balance = balance - v_abs, updated_at = now()
   WHERE id = p_from_account_id AND user_id = v_uid RETURNING balance INTO v_from_bal;
 
   UPDATE public.bankroll_accounts SET balance = balance + v_abs, updated_at = now()
   WHERE id = p_to_account_id AND user_id = v_uid RETURNING balance INTO v_to_bal;
-  PERFORM set_config('grindhub.allow_balance_update', 'false', true);
 
   v_suffix := CASE WHEN COALESCE(btrim(p_notes), '') <> '' THEN ' — ' || btrim(p_notes) ELSE '' END;
 
-  INSERT INTO public.bankroll_transactions (user_id, account_id, type, amount, date, notes)
-  VALUES (v_uid, p_from_account_id, 'transfer', -v_abs, p_date, '[tid:' || v_tid::text || '] Transfer to ' || v_to_name || v_suffix)
+  INSERT INTO public.bankroll_transactions (user_id, account_id, type, amount, date, notes, transfer_group_id)
+  VALUES (v_uid, p_from_account_id, 'transfer', -v_abs, p_date, left('Transfer to ' || v_to_name || v_suffix, 500), v_tid)
   RETURNING * INTO v_out_tx;
 
-  INSERT INTO public.bankroll_transactions (user_id, account_id, type, amount, date, notes)
-  VALUES (v_uid, p_to_account_id, 'transfer', v_abs, p_date, '[tid:' || v_tid::text || '] Transfer from ' || v_from_name || v_suffix)
+  INSERT INTO public.bankroll_transactions (user_id, account_id, type, amount, date, notes, transfer_group_id)
+  VALUES (v_uid, p_to_account_id, 'transfer', v_abs, p_date, left('Transfer from ' || v_from_name || v_suffix, 500), v_tid)
   RETURNING * INTO v_in_tx;
+
+  PERFORM set_config('grindhub.allow_ledger_write', 'false', true);
 
   RETURN jsonb_build_object(
     'outTx', row_to_json(v_out_tx)::jsonb,
@@ -442,19 +889,392 @@ $$;
 REVOKE ALL ON FUNCTION public.record_bankroll_transfer(UUID, UUID, NUMERIC, TIMESTAMPTZ, TEXT) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.record_bankroll_transfer(UUID, UUID, NUMERIC, TIMESTAMPTZ, TEXT) TO authenticated, service_role;
 
+CREATE OR REPLACE FUNCTION public.delete_bankroll_transaction(p_tx_id UUID)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY INVOKER
+SET search_path = public
+AS $$
+DECLARE
+  v_uid UUID := (SELECT auth.uid());
+  v_tx public.bankroll_transactions%ROWTYPE;
+  v_affected_accounts UUID[];
+  v_deleted_ids UUID[];
+  v_updated_accounts JSONB;
+BEGIN
+  IF v_uid IS NULL OR NOT private.is_active_user() THEN
+    RAISE EXCEPTION 'Authentication required';
+  END IF;
+
+  SELECT * INTO v_tx
+  FROM public.bankroll_transactions
+  WHERE id = p_tx_id AND user_id = v_uid;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Transaction % not found or unauthorized', p_tx_id;
+  END IF;
+
+  IF v_tx.type = 'session_result' OR v_tx.session_id IS NOT NULL THEN
+    RAISE EXCEPTION 'Cannot delete a session_result transaction directly; edit or delete the linked session instead';
+  END IF;
+
+  IF v_tx.transfer_group_id IS NOT NULL THEN
+    SELECT array_agg(DISTINCT account_id ORDER BY account_id)
+    INTO v_affected_accounts
+    FROM public.bankroll_transactions
+    WHERE transfer_group_id = v_tx.transfer_group_id AND user_id = v_uid;
+  ELSE
+    v_affected_accounts := ARRAY[v_tx.account_id];
+  END IF;
+
+  PERFORM 1
+  FROM public.bankroll_accounts
+  WHERE id = ANY(v_affected_accounts) AND user_id = v_uid
+  ORDER BY id
+  FOR UPDATE;
+
+  PERFORM set_config('grindhub.allow_ledger_write', 'true', true);
+
+  IF v_tx.transfer_group_id IS NOT NULL THEN
+    WITH deleted AS (
+      DELETE FROM public.bankroll_transactions
+      WHERE transfer_group_id = v_tx.transfer_group_id AND user_id = v_uid
+      RETURNING id
+    )
+    SELECT COALESCE(array_agg(id), '{}'::uuid[]) INTO v_deleted_ids FROM deleted;
+  ELSE
+    WITH deleted AS (
+      DELETE FROM public.bankroll_transactions
+      WHERE id = p_tx_id AND user_id = v_uid
+      RETURNING id
+    )
+    SELECT COALESCE(array_agg(id), '{}'::uuid[]) INTO v_deleted_ids FROM deleted;
+  END IF;
+
+  UPDATE public.bankroll_accounts a
+  SET balance = COALESCE((
+    SELECT SUM(
+      CASE
+        WHEN t.type = 'withdrawal' THEN -abs(t.amount)
+        WHEN t.type = 'deposit' THEN abs(t.amount)
+        ELSE t.amount
+      END
+    )
+    FROM public.bankroll_transactions t
+    WHERE t.account_id = a.id AND t.user_id = v_uid
+  ), 0),
+  updated_at = now()
+  WHERE a.id = ANY(v_affected_accounts) AND a.user_id = v_uid;
+
+  PERFORM set_config('grindhub.allow_ledger_write', 'false', true);
+
+  SELECT COALESCE(jsonb_agg(jsonb_build_object('id', a.id, 'balance', a.balance)), '[]'::jsonb)
+  INTO v_updated_accounts
+  FROM public.bankroll_accounts a
+  WHERE a.id = ANY(v_affected_accounts) AND a.user_id = v_uid;
+
+  RETURN jsonb_build_object(
+    'deletedIds', to_jsonb(COALESCE(v_deleted_ids, '{}'::uuid[])),
+    'updatedAccounts', v_updated_accounts
+  );
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.delete_bankroll_transaction(UUID) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.delete_bankroll_transaction(UUID) TO authenticated, service_role;
+
+CREATE OR REPLACE FUNCTION public.save_session_with_ledger(
+  p_session_id UUID DEFAULT NULL,
+  p_date TIMESTAMPTZ DEFAULT now(),
+  p_platforms TEXT[] DEFAULT '{}',
+  p_duration INT DEFAULT 0,
+  p_event_count INT DEFAULT 1,
+  p_cashes_count INT DEFAULT 0,
+  p_total_buy_ins NUMERIC DEFAULT 0,
+  p_total_cashes NUMERIC DEFAULT 0,
+  p_notes TEXT DEFAULT NULL,
+  p_sync_entries JSONB DEFAULT NULL
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY INVOKER
+SET search_path = public
+AS $$
+DECLARE
+  v_uid UUID := (SELECT auth.uid());
+  v_session public.sessions%ROWTYPE;
+  v_existing_accounts UUID[] := '{}'::uuid[];
+  v_new_accounts UUID[] := '{}'::uuid[];
+  v_touched_accounts UUID[] := '{}'::uuid[];
+  v_entry JSONB;
+  v_acc_id UUID;
+  v_amt NUMERIC;
+  v_entry_date TIMESTAMPTZ;
+  v_entry_notes TEXT;
+  v_deleted_tx_ids UUID[] := '{}'::uuid[];
+  v_txs_json JSONB := '[]'::jsonb;
+  v_accounts_json JSONB := '[]'::jsonb;
+BEGIN
+  IF v_uid IS NULL OR NOT private.is_active_user() THEN
+    RAISE EXCEPTION 'Authentication required';
+  END IF;
+  IF COALESCE(array_length(p_platforms, 1), 0) > 20 THEN
+    RAISE EXCEPTION 'platforms array exceeds maximum length of 20';
+  END IF;
+  IF p_event_count IS NULL OR p_event_count < 1 OR p_event_count > 5000 THEN
+    RAISE EXCEPTION 'event_count must be between 1 and 5000';
+  END IF;
+  IF p_cashes_count IS NULL OR p_cashes_count < 0 OR p_cashes_count > p_event_count THEN
+    RAISE EXCEPTION 'cashes_count must be between 0 and event_count';
+  END IF;
+  IF p_duration IS NULL OR p_duration < 0 OR p_duration > 10080 THEN
+    RAISE EXCEPTION 'duration must be between 0 and 10080 minutes';
+  END IF;
+  IF p_total_buy_ins IS NULL OR p_total_buy_ins = 'NaN'::numeric OR p_total_buy_ins < 0 OR p_total_buy_ins >= 1e12 THEN
+    RAISE EXCEPTION 'total_buy_ins must be a finite non-negative number';
+  END IF;
+  IF p_total_cashes IS NULL OR p_total_cashes = 'NaN'::numeric OR p_total_cashes < 0 OR p_total_cashes >= 1e12 THEN
+    RAISE EXCEPTION 'total_cashes must be a finite non-negative number';
+  END IF;
+  IF p_notes IS NOT NULL AND char_length(p_notes) > 2000 THEN
+    RAISE EXCEPTION 'Session notes exceed 2000 characters';
+  END IF;
+
+  IF p_sync_entries IS NOT NULL THEN
+    IF jsonb_typeof(p_sync_entries) <> 'array' THEN
+      RAISE EXCEPTION 'p_sync_entries must be a JSON array or NULL';
+    END IF;
+    IF jsonb_array_length(p_sync_entries) > 50 THEN
+      RAISE EXCEPTION 'p_sync_entries exceeds maximum of 50 entries';
+    END IF;
+  END IF;
+
+  IF p_session_id IS NULL THEN
+    INSERT INTO public.sessions (
+      user_id, date, platforms, duration, event_count, cashes_count,
+      total_buy_ins, total_cashes, notes
+    )
+    VALUES (
+      v_uid, COALESCE(p_date, now()), COALESCE(p_platforms, '{}'::text[]),
+      p_duration, p_event_count, p_cashes_count,
+      p_total_buy_ins, p_total_cashes, NULLIF(p_notes, '')
+    )
+    RETURNING * INTO v_session;
+  ELSE
+    UPDATE public.sessions
+    SET date = COALESCE(p_date, date),
+        platforms = COALESCE(p_platforms, platforms),
+        duration = p_duration,
+        event_count = p_event_count,
+        cashes_count = p_cashes_count,
+        total_buy_ins = p_total_buy_ins,
+        total_cashes = p_total_cashes,
+        notes = NULLIF(p_notes, ''),
+        updated_at = now()
+    WHERE id = p_session_id AND user_id = v_uid
+    RETURNING * INTO v_session;
+
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'Session % not found or unauthorized', p_session_id;
+    END IF;
+  END IF;
+
+  IF p_sync_entries IS NOT NULL THEN
+    SELECT COALESCE(array_agg(DISTINCT account_id), '{}'::uuid[])
+    INTO v_existing_accounts
+    FROM public.bankroll_transactions
+    WHERE session_id = v_session.id AND user_id = v_uid;
+
+    FOR v_entry IN SELECT value FROM jsonb_array_elements(p_sync_entries)
+    LOOP
+      v_acc_id := COALESCE(NULLIF(v_entry->>'accountId', ''), NULLIF(v_entry->>'account_id', ''))::uuid;
+      v_amt := (v_entry->>'amount')::numeric;
+
+      IF v_acc_id IS NULL THEN
+        RAISE EXCEPTION 'Each sync entry requires an accountId';
+      END IF;
+      IF v_amt IS NULL OR v_amt = 'NaN'::numeric OR abs(v_amt) >= 1e12 THEN
+        RAISE EXCEPTION 'Each sync entry amount must be a finite number';
+      END IF;
+      IF NOT EXISTS (SELECT 1 FROM public.bankroll_accounts WHERE id = v_acc_id AND user_id = v_uid) THEN
+        RAISE EXCEPTION 'Account % not found or unauthorized', v_acc_id;
+      END IF;
+
+      v_new_accounts := array_append(v_new_accounts, v_acc_id);
+    END LOOP;
+
+    SELECT COALESCE(array_agg(DISTINCT aid ORDER BY aid), '{}'::uuid[])
+    INTO v_touched_accounts
+    FROM unnest(v_existing_accounts || v_new_accounts) AS aid;
+
+    IF array_length(v_touched_accounts, 1) > 0 THEN
+      PERFORM 1
+      FROM public.bankroll_accounts
+      WHERE id = ANY(v_touched_accounts) AND user_id = v_uid
+      ORDER BY id
+      FOR UPDATE;
+    END IF;
+
+    PERFORM set_config('grindhub.allow_ledger_write', 'true', true);
+
+    WITH deleted_txs AS (
+      DELETE FROM public.bankroll_transactions
+      WHERE session_id = v_session.id AND user_id = v_uid
+      RETURNING id
+    )
+    SELECT COALESCE(array_agg(id), '{}'::uuid[]) INTO v_deleted_tx_ids FROM deleted_txs;
+
+    FOR v_entry IN SELECT value FROM jsonb_array_elements(p_sync_entries)
+    LOOP
+      v_acc_id := COALESCE(NULLIF(v_entry->>'accountId', ''), NULLIF(v_entry->>'account_id', ''))::uuid;
+      v_amt := (v_entry->>'amount')::numeric;
+      v_entry_date := COALESCE(NULLIF(v_entry->>'date', '')::timestamptz, v_session.date);
+      v_entry_notes := NULLIF(left(btrim(COALESCE(v_entry->>'notes', '')), 500), '');
+
+      INSERT INTO public.bankroll_transactions (user_id, account_id, type, amount, date, notes, session_id)
+      VALUES (v_uid, v_acc_id, 'session_result', v_amt, v_entry_date, v_entry_notes, v_session.id);
+    END LOOP;
+
+    IF array_length(v_touched_accounts, 1) > 0 THEN
+      UPDATE public.bankroll_accounts a
+      SET balance = COALESCE((
+        SELECT SUM(
+          CASE
+            WHEN t.type = 'withdrawal' THEN -abs(t.amount)
+            WHEN t.type = 'deposit' THEN abs(t.amount)
+            ELSE t.amount
+          END
+        )
+        FROM public.bankroll_transactions t
+        WHERE t.account_id = a.id AND t.user_id = v_uid
+      ), 0),
+      updated_at = now()
+      WHERE a.id = ANY(v_touched_accounts) AND a.user_id = v_uid;
+    END IF;
+
+    PERFORM set_config('grindhub.allow_ledger_write', 'false', true);
+
+    SELECT COALESCE(jsonb_agg(row_to_json(t)::jsonb ORDER BY t.date DESC, t.created_at DESC, t.id DESC), '[]'::jsonb)
+    INTO v_txs_json
+    FROM public.bankroll_transactions t
+    WHERE t.session_id = v_session.id AND t.user_id = v_uid;
+
+    IF array_length(v_touched_accounts, 1) > 0 THEN
+      SELECT COALESCE(jsonb_agg(jsonb_build_object('id', a.id, 'balance', a.balance)), '[]'::jsonb)
+      INTO v_accounts_json
+      FROM public.bankroll_accounts a
+      WHERE a.id = ANY(v_touched_accounts) AND a.user_id = v_uid;
+    END IF;
+  END IF;
+
+  RETURN jsonb_build_object(
+    'session', row_to_json(v_session)::jsonb,
+    'transactions', v_txs_json,
+    'deletedTransactionIds', to_jsonb(COALESCE(v_deleted_tx_ids, '{}'::uuid[])),
+    'updatedAccounts', v_accounts_json
+  );
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.save_session_with_ledger(UUID, TIMESTAMPTZ, TEXT[], INT, INT, INT, NUMERIC, NUMERIC, TEXT, JSONB) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.save_session_with_ledger(UUID, TIMESTAMPTZ, TEXT[], INT, INT, INT, NUMERIC, NUMERIC, TEXT, JSONB) TO authenticated, service_role;
+
+CREATE OR REPLACE FUNCTION public.delete_session_with_ledger(p_session_id UUID)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY INVOKER
+SET search_path = public
+AS $$
+DECLARE
+  v_uid UUID := (SELECT auth.uid());
+  v_affected_accounts UUID[] := '{}'::uuid[];
+  v_deleted_tx_ids UUID[] := '{}'::uuid[];
+  v_updated_accounts JSONB := '[]'::jsonb;
+BEGIN
+  IF v_uid IS NULL OR NOT private.is_active_user() THEN
+    RAISE EXCEPTION 'Authentication required';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.sessions WHERE id = p_session_id AND user_id = v_uid) THEN
+    RAISE EXCEPTION 'Session % not found or unauthorized', p_session_id;
+  END IF;
+
+  SELECT COALESCE(array_agg(DISTINCT account_id ORDER BY account_id), '{}'::uuid[])
+  INTO v_affected_accounts
+  FROM public.bankroll_transactions
+  WHERE session_id = p_session_id AND user_id = v_uid;
+
+  IF array_length(v_affected_accounts, 1) > 0 THEN
+    PERFORM 1
+    FROM public.bankroll_accounts
+    WHERE id = ANY(v_affected_accounts) AND user_id = v_uid
+    ORDER BY id
+    FOR UPDATE;
+  END IF;
+
+  PERFORM set_config('grindhub.allow_ledger_write', 'true', true);
+
+  WITH deleted_txs AS (
+    DELETE FROM public.bankroll_transactions
+    WHERE session_id = p_session_id AND user_id = v_uid
+    RETURNING id
+  )
+  SELECT COALESCE(array_agg(id), '{}'::uuid[]) INTO v_deleted_tx_ids FROM deleted_txs;
+
+  DELETE FROM public.sessions WHERE id = p_session_id AND user_id = v_uid;
+
+  IF array_length(v_affected_accounts, 1) > 0 THEN
+    UPDATE public.bankroll_accounts a
+    SET balance = COALESCE((
+      SELECT SUM(
+        CASE
+          WHEN t.type = 'withdrawal' THEN -abs(t.amount)
+          WHEN t.type = 'deposit' THEN abs(t.amount)
+          ELSE t.amount
+        END
+      )
+      FROM public.bankroll_transactions t
+      WHERE t.account_id = a.id AND t.user_id = v_uid
+    ), 0),
+    updated_at = now()
+    WHERE a.id = ANY(v_affected_accounts) AND a.user_id = v_uid;
+  END IF;
+
+  PERFORM set_config('grindhub.allow_ledger_write', 'false', true);
+
+  IF array_length(v_affected_accounts, 1) > 0 THEN
+    SELECT COALESCE(jsonb_agg(jsonb_build_object('id', a.id, 'balance', a.balance)), '[]'::jsonb)
+    INTO v_updated_accounts
+    FROM public.bankroll_accounts a
+    WHERE a.id = ANY(v_affected_accounts) AND a.user_id = v_uid;
+  END IF;
+
+  RETURN jsonb_build_object(
+    'deletedSessionId', p_session_id,
+    'deletedTransactionIds', to_jsonb(COALESCE(v_deleted_tx_ids, '{}'::uuid[])),
+    'updatedAccounts', v_updated_accounts
+  );
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.delete_session_with_ledger(UUID) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.delete_session_with_ledger(UUID) TO authenticated, service_role;
+
 CREATE OR REPLACE FUNCTION public.reconcile_user_account_balances()
 RETURNS JSONB
 LANGUAGE plpgsql
-SECURITY INVOKER SET search_path = public
+SECURITY INVOKER
+SET search_path = public
 AS $$
 DECLARE
   v_uid UUID := (SELECT auth.uid());
 BEGIN
-  IF v_uid IS NULL THEN
+  IF v_uid IS NULL OR NOT private.is_active_user() THEN
     RAISE EXCEPTION 'Authentication required';
   END IF;
 
-  PERFORM set_config('grindhub.allow_balance_update', 'true', true);
+  PERFORM 1 FROM public.bankroll_accounts WHERE user_id = v_uid ORDER BY id FOR UPDATE;
+
+  PERFORM set_config('grindhub.allow_ledger_write', 'true', true);
   UPDATE public.bankroll_accounts a
   SET balance = COALESCE((
     SELECT SUM(
@@ -469,7 +1289,7 @@ BEGIN
   ), 0),
   updated_at = now()
   WHERE a.user_id = v_uid;
-  PERFORM set_config('grindhub.allow_balance_update', 'false', true);
+  PERFORM set_config('grindhub.allow_ledger_write', 'false', true);
 
   RETURN COALESCE((
     SELECT jsonb_agg(jsonb_build_object('id', a.id, 'balance', a.balance))
@@ -482,22 +1302,368 @@ $$;
 REVOKE ALL ON FUNCTION public.reconcile_user_account_balances() FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.reconcile_user_account_balances() TO authenticated, service_role;
 
+CREATE OR REPLACE FUNCTION public.update_all_accounts_currency(p_currency TEXT)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY INVOKER
+SET search_path = public
+AS $$
+DECLARE
+  v_uid UUID := (SELECT auth.uid());
+  v_updated INT := 0;
+BEGIN
+  IF v_uid IS NULL OR NOT private.is_active_user() THEN
+    RAISE EXCEPTION 'Authentication required';
+  END IF;
+  IF p_currency NOT IN ('EUR', 'USD', 'GBP') THEN
+    RAISE EXCEPTION 'Invalid currency: %', p_currency;
+  END IF;
+
+  UPDATE public.bankroll_accounts SET currency = p_currency, updated_at = now() WHERE user_id = v_uid;
+  GET DIAGNOSTICS v_updated = ROW_COUNT;
+
+  UPDATE public.profiles SET display_currency = p_currency, updated_at = now() WHERE id = v_uid;
+
+  UPDATE public.user_private_config
+  SET preferences = jsonb_set(preferences, '{currency}', to_jsonb(p_currency), true),
+      updated_at = now()
+  WHERE user_id = v_uid;
+
+  RETURN jsonb_build_object('currency', p_currency, 'updatedCount', v_updated);
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.update_all_accounts_currency(TEXT) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.update_all_accounts_currency(TEXT) TO authenticated, service_role;
+
+CREATE OR REPLACE FUNCTION public.unlock_user_achievements(p_ids TEXT[])
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY INVOKER
+SET search_path = public
+AS $$
+DECLARE
+  v_uid UUID := (SELECT auth.uid());
+  v_valid CONSTANT TEXT[] := ARRAY[
+    'first_win', 'mtt_100', 'mtt_500', 'mtt_1000',
+    'profit_1k', 'profit_5k', 'profit_10k',
+    'hours_25', 'grinder', 'streak_3', 'streak_5', 'roi_king'
+  ];
+  v_existing TEXT[];
+  v_dates JSONB;
+  v_id TEXT;
+  v_now_iso TEXT := to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"');
+BEGIN
+  IF v_uid IS NULL OR NOT private.is_active_user() THEN
+    RAISE EXCEPTION 'Authentication required';
+  END IF;
+
+  SELECT COALESCE(achievements, '{}'::text[]) INTO v_existing
+  FROM public.profiles WHERE id = v_uid FOR UPDATE;
+
+  SELECT COALESCE(achievement_dates, '{}'::jsonb) INTO v_dates
+  FROM public.user_private_config WHERE user_id = v_uid FOR UPDATE;
+
+  IF p_ids IS NOT NULL THEN
+    FOREACH v_id IN ARRAY p_ids
+    LOOP
+      IF v_id = ANY(v_valid) AND NOT (v_id = ANY(v_existing)) THEN
+        v_existing := array_append(v_existing, v_id);
+        IF NOT (v_dates ? v_id) THEN
+          v_dates := jsonb_set(v_dates, ARRAY[v_id], to_jsonb(v_now_iso), true);
+        END IF;
+      END IF;
+    END LOOP;
+  END IF;
+
+  PERFORM set_config('grindhub.allow_achievement_update', 'true', true);
+  UPDATE public.profiles SET achievements = v_existing, updated_at = now() WHERE id = v_uid;
+  UPDATE public.user_private_config SET achievement_dates = v_dates, updated_at = now() WHERE user_id = v_uid;
+  PERFORM set_config('grindhub.allow_achievement_update', 'false', true);
+
+  RETURN jsonb_build_object('achievements', to_jsonb(v_existing), 'achievementDates', v_dates);
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.unlock_user_achievements(TEXT[]) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.unlock_user_achievements(TEXT[]) TO authenticated, service_role;
+
+CREATE OR REPLACE FUNCTION public.seed_demo_data(p_locale TEXT DEFAULT 'en')
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY INVOKER
+SET search_path = public
+AS $$
+DECLARE
+  v_uid UUID := (SELECT auth.uid());
+  v_locale TEXT := CASE WHEN p_locale = 'it' THEN 'it' ELSE 'en' END;
+  v_is_it BOOLEAN := (p_locale = 'it');
+  v_locked UUID;
+  v_ps_id UUID;
+  v_gg_id UUID;
+  v_wina_id UUID;
+  v_skrill_id UUID;
+  v_bank_id UUID;
+  v_s_id UUID;
+  v_today_noon TIMESTAMPTZ := date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' + interval '12 hours';
+  v_now_iso TEXT := to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"');
+  v_ach_ids TEXT[] := ARRAY['first_win', 'mtt_100', 'profit_1k', 'hours_25', 'roi_king'];
+  v_ach_dates JSONB;
+BEGIN
+  IF v_uid IS NULL OR NOT private.is_active_user() THEN
+    RAISE EXCEPTION 'Authentication required';
+  END IF;
+
+  PERFORM set_config('grindhub.allow_demo_transition', 'true', true);
+  PERFORM set_config('grindhub.allow_ledger_write', 'true', true);
+  PERFORM set_config('grindhub.allow_achievement_update', 'true', true);
+
+  UPDATE public.user_private_config
+  SET demo_status = 'active',
+      preferences = jsonb_set(preferences, '{locale}', to_jsonb(v_locale), true),
+      updated_at = now()
+  WHERE user_id = v_uid
+    AND demo_status = 'uninitialized'
+    AND NOT EXISTS (SELECT 1 FROM public.sessions WHERE user_id = v_uid)
+    AND NOT EXISTS (SELECT 1 FROM public.bankroll_accounts WHERE user_id = v_uid)
+  RETURNING user_id INTO v_locked;
+
+  IF v_locked IS NULL THEN
+    PERFORM set_config('grindhub.allow_demo_transition', 'false', true);
+    PERFORM set_config('grindhub.allow_ledger_write', 'false', true);
+    PERFORM set_config('grindhub.allow_achievement_update', 'false', true);
+    RETURN jsonb_build_object('seeded', false);
+  END IF;
+
+  INSERT INTO public.bankroll_accounts (user_id, platform, name, balance, currency, category)
+  VALUES (v_uid, 'pokerstars', 'PokerStars', 0, 'EUR', 'poker_room') RETURNING id INTO v_ps_id;
+  INSERT INTO public.bankroll_accounts (user_id, platform, name, balance, currency, category)
+  VALUES (v_uid, 'ggpoker', 'GGPoker', 0, 'EUR', 'poker_room') RETURNING id INTO v_gg_id;
+  INSERT INTO public.bankroll_accounts (user_id, platform, name, balance, currency, category)
+  VALUES (v_uid, 'winamax', 'Winamax', 0, 'EUR', 'poker_room') RETURNING id INTO v_wina_id;
+  INSERT INTO public.bankroll_accounts (user_id, platform, name, balance, currency, category)
+  VALUES (v_uid, 'other', 'Skrill Grind Wallet', 0, 'EUR', 'e_wallet') RETURNING id INTO v_skrill_id;
+  INSERT INTO public.bankroll_accounts (user_id, platform, name, balance, currency, category)
+  VALUES (v_uid, 'other', CASE WHEN v_is_it THEN 'Fineco Conto Personale' ELSE 'Personal Bank Account' END, 0, 'EUR', 'bank_account')
+  RETURNING id INTO v_bank_id;
+
+  INSERT INTO public.bankroll_transactions (user_id, account_id, type, amount, date, notes) VALUES
+    (v_uid, v_ps_id, 'deposit', 1200, v_today_noon - interval '29 days', 'Initial Balance'),
+    (v_uid, v_gg_id, 'deposit', 1000, v_today_noon - interval '29 days', 'Initial Balance'),
+    (v_uid, v_wina_id, 'deposit', 600, v_today_noon - interval '29 days', 'Initial Balance'),
+    (v_uid, v_skrill_id, 'deposit', 1500, v_today_noon - interval '29 days', 'Initial Balance'),
+    (v_uid, v_bank_id, 'deposit', 4800, v_today_noon - interval '29 days', 'Initial Balance');
+
+  INSERT INTO public.sessions (user_id, date, platforms, duration, event_count, cashes_count, total_buy_ins, total_cashes, notes)
+  VALUES (v_uid, v_today_noon - interval '26 days', ARRAY['pokerstars','ggpoker'], 280, 28, 6, 560, 880,
+    CASE WHEN v_is_it THEN '[DEMO] Sessione serale MTT: 4° posto al Bounty Builder €20' ELSE '[DEMO] Evening MTT session: 4th place in €20 Bounty Builder' END)
+  RETURNING id INTO v_s_id;
+  INSERT INTO public.bankroll_transactions (user_id, account_id, type, amount, date, notes, session_id) VALUES
+    (v_uid, v_ps_id, 'session_result', 220, v_today_noon - interval '26 days', 'MTT Session (28 events)', v_s_id),
+    (v_uid, v_gg_id, 'session_result', 100, v_today_noon - interval '26 days', 'MTT Session (28 events)', v_s_id);
+
+  INSERT INTO public.sessions (user_id, date, platforms, duration, event_count, cashes_count, total_buy_ins, total_cashes, notes)
+  VALUES (v_uid, v_today_noon - interval '22 days', ARRAY['pokerstars','winamax'], 240, 24, 3, 480, 290,
+    CASE WHEN v_is_it THEN '[DEMO] Pochi spot favorevoli in late stage, persi 2 flip a 15 left' ELSE '[DEMO] Few favorable late-stage spots, lost 2 flips with 15 left' END)
+  RETURNING id INTO v_s_id;
+  INSERT INTO public.bankroll_transactions (user_id, account_id, type, amount, date, notes, session_id) VALUES
+    (v_uid, v_ps_id, 'session_result', -110, v_today_noon - interval '22 days', 'MTT Session (24 events)', v_s_id),
+    (v_uid, v_wina_id, 'session_result', -80, v_today_noon - interval '22 days', 'MTT Session (24 events)', v_s_id);
+
+  INSERT INTO public.sessions (user_id, date, platforms, duration, event_count, cashes_count, total_buy_ins, total_cashes, notes)
+  VALUES (v_uid, v_today_noon - interval '18 days', ARRAY['pokerstars','ggpoker','winamax'], 360, 36, 8, 780, 1420,
+    CASE WHEN v_is_it THEN '[DEMO] Domenicale solido: Final Table al Mini Million e 2° nel €15 PKO!' ELSE '[DEMO] Solid Sunday grind: Mini Million Final Table and 2nd in €15 PKO!' END)
+  RETURNING id INTO v_s_id;
+  INSERT INTO public.bankroll_transactions (user_id, account_id, type, amount, date, notes, session_id) VALUES
+    (v_uid, v_ps_id, 'session_result', 260, v_today_noon - interval '18 days', 'MTT Session (36 events)', v_s_id),
+    (v_uid, v_gg_id, 'session_result', 280, v_today_noon - interval '18 days', 'MTT Session (36 events)', v_s_id),
+    (v_uid, v_wina_id, 'session_result', 100, v_today_noon - interval '18 days', 'MTT Session (36 events)', v_s_id);
+
+  INSERT INTO public.sessions (user_id, date, platforms, duration, event_count, cashes_count, total_buy_ins, total_cashes, notes)
+  VALUES (v_uid, v_today_noon - interval '14 days', ARRAY['ggpoker','winamax'], 250, 26, 5, 520, 700,
+    CASE WHEN v_is_it THEN '[DEMO] Grind infrasettimanale costante, ottime taglie sui PKO' ELSE '[DEMO] Steady mid-week grind, strong PKO bounty pickups' END)
+  RETURNING id INTO v_s_id;
+  INSERT INTO public.bankroll_transactions (user_id, account_id, type, amount, date, notes, session_id) VALUES
+    (v_uid, v_gg_id, 'session_result', 110, v_today_noon - interval '14 days', 'MTT Session (26 events)', v_s_id),
+    (v_uid, v_wina_id, 'session_result', 70, v_today_noon - interval '14 days', 'MTT Session (26 events)', v_s_id);
+
+  INSERT INTO public.sessions (user_id, date, platforms, duration, event_count, cashes_count, total_buy_ins, total_cashes, notes)
+  VALUES (v_uid, v_today_noon - interval '11 days', ARRAY['pokerstars','ggpoker'], 270, 30, 4, 620, 380,
+    CASE WHEN v_is_it THEN '[DEMO] Cooler KK vs AA in bolla FT sul €30 Daily' ELSE '[DEMO] Cooler KK vs AA on the FT bubble in €30 Daily' END)
+  RETURNING id INTO v_s_id;
+  INSERT INTO public.bankroll_transactions (user_id, account_id, type, amount, date, notes, session_id) VALUES
+    (v_uid, v_ps_id, 'session_result', -140, v_today_noon - interval '11 days', 'MTT Session (30 events)', v_s_id),
+    (v_uid, v_gg_id, 'session_result', -100, v_today_noon - interval '11 days', 'MTT Session (30 events)', v_s_id);
+
+  INSERT INTO public.sessions (user_id, date, platforms, duration, event_count, cashes_count, total_buy_ins, total_cashes, notes)
+  VALUES (v_uid, v_today_noon - interval '8 days', ARRAY['pokerstars','winamax'], 310, 32, 7, 640, 1050,
+    CASE WHEN v_is_it THEN '[DEMO] 2° posto al Colosseum €20 e buoni piazzamenti su Winamax' ELSE '[DEMO] 2nd place in €20 Colosseum and solid runs on Winamax' END)
+  RETURNING id INTO v_s_id;
+  INSERT INTO public.bankroll_transactions (user_id, account_id, type, amount, date, notes, session_id) VALUES
+    (v_uid, v_ps_id, 'session_result', 280, v_today_noon - interval '8 days', 'MTT Session (32 events)', v_s_id),
+    (v_uid, v_wina_id, 'session_result', 130, v_today_noon - interval '8 days', 'MTT Session (32 events)', v_s_id);
+
+  INSERT INTO public.sessions (user_id, date, platforms, duration, event_count, cashes_count, total_buy_ins, total_cashes, notes)
+  VALUES (v_uid, v_today_noon - interval '6 days', ARRAY['pokerstars','ggpoker'], 340, 35, 8, 740, 1260,
+    CASE WHEN v_is_it THEN '[DEMO] Grande domenica! 3° posto al €25 Sunday Special PKO' ELSE '[DEMO] Big Sunday! 3rd place in €25 Sunday Special PKO' END)
+  RETURNING id INTO v_s_id;
+  INSERT INTO public.bankroll_transactions (user_id, account_id, type, amount, date, notes, session_id) VALUES
+    (v_uid, v_ps_id, 'session_result', 340, v_today_noon - interval '6 days', 'MTT Session (35 events)', v_s_id),
+    (v_uid, v_gg_id, 'session_result', 180, v_today_noon - interval '6 days', 'MTT Session (35 events)', v_s_id);
+
+  INSERT INTO public.sessions (user_id, date, platforms, duration, event_count, cashes_count, total_buy_ins, total_cashes, notes)
+  VALUES (v_uid, v_today_noon - interval '4 days', ARRAY['ggpoker','winamax'], 220, 22, 3, 440, 290,
+    CASE WHEN v_is_it THEN '[DEMO] Sessione infrasettimanale corta, card dead nel finale' ELSE '[DEMO] Short mid-week session, card dead late' END)
+  RETURNING id INTO v_s_id;
+  INSERT INTO public.bankroll_transactions (user_id, account_id, type, amount, date, notes, session_id) VALUES
+    (v_uid, v_gg_id, 'session_result', -90, v_today_noon - interval '4 days', 'MTT Session (22 events)', v_s_id),
+    (v_uid, v_wina_id, 'session_result', -60, v_today_noon - interval '4 days', 'MTT Session (22 events)', v_s_id);
+
+  INSERT INTO public.sessions (user_id, date, platforms, duration, event_count, cashes_count, total_buy_ins, total_cashes, notes)
+  VALUES (v_uid, v_today_noon - interval '2 days', ARRAY['pokerstars','winamax'], 260, 28, 6, 560, 750,
+    CASE WHEN v_is_it THEN '[DEMO] Deep run sul €20 Battle Royale e ottimo ITM %' ELSE '[DEMO] Deep run in €20 Battle Royale and strong ITM %' END)
+  RETURNING id INTO v_s_id;
+  INSERT INTO public.bankroll_transactions (user_id, account_id, type, amount, date, notes, session_id) VALUES
+    (v_uid, v_ps_id, 'session_result', 90, v_today_noon - interval '2 days', 'MTT Session (28 events)', v_s_id),
+    (v_uid, v_wina_id, 'session_result', 100, v_today_noon - interval '2 days', 'MTT Session (28 events)', v_s_id);
+
+  INSERT INTO public.sessions (user_id, date, platforms, duration, event_count, cashes_count, total_buy_ins, total_cashes, notes)
+  VALUES (v_uid, v_today_noon - interval '1 day', ARRAY['pokerstars','ggpoker','winamax'], 320, 34, 7, 700, 1000,
+    CASE WHEN v_is_it THEN '[DEMO] Chiusa la settimana in spinta con FT sul €30 Bounty Hunter!' ELSE '[DEMO] Closed the week strong with €30 Bounty Hunter FT!' END)
+  RETURNING id INTO v_s_id;
+  INSERT INTO public.bankroll_transactions (user_id, account_id, type, amount, date, notes, session_id) VALUES
+    (v_uid, v_gg_id, 'session_result', 200, v_today_noon - interval '1 day', 'MTT Session (34 events)', v_s_id),
+    (v_uid, v_wina_id, 'session_result', 100, v_today_noon - interval '1 day', 'MTT Session (34 events)', v_s_id);
+
+  UPDATE public.bankroll_accounts a
+  SET balance = COALESCE((
+    SELECT SUM(
+      CASE
+        WHEN t.type = 'withdrawal' THEN -abs(t.amount)
+        WHEN t.type = 'deposit' THEN abs(t.amount)
+        ELSE t.amount
+      END
+    )
+    FROM public.bankroll_transactions t
+    WHERE t.account_id = a.id AND t.user_id = v_uid
+  ), 0),
+  updated_at = now()
+  WHERE a.user_id = v_uid;
+
+  INSERT INTO public.goals (user_id, title, description, type, target_value, current_value, deadline, status, created_at) VALUES
+    (
+      v_uid,
+      CASE WHEN v_is_it THEN '[DEMO] Volume Mensile: 400 MTT' ELSE '[DEMO] Monthly Volume: 400 MTT' END,
+      CASE WHEN v_is_it THEN 'Mantenere costanza di volume sulle 3 room principali' ELSE 'Maintain consistent volume across the 3 main rooms' END,
+      'volume', 400, 295, v_today_noon + interval '14 days', 'active', v_today_noon - interval '26 days'
+    ),
+    (
+      v_uid,
+      CASE WHEN v_is_it THEN '[DEMO] Target Profitto: €2.500' ELSE '[DEMO] Profit Target: €2,500' END,
+      CASE WHEN v_is_it THEN 'Obiettivo profitto netto MTT per il mese corrente' ELSE 'Net MTT profit goal for the current month' END,
+      'profit', 2500, 1980, v_today_noon + interval '14 days', 'active', v_today_noon - interval '26 days'
+    ),
+    (
+      v_uid,
+      CASE WHEN v_is_it THEN '[DEMO] Bankroll Level-Up: €6.000' ELSE '[DEMO] Bankroll Level-Up: €6,000' END,
+      CASE WHEN v_is_it THEN 'Raggiungere €6.000 di Playable Bankroll per shot ABI €35' ELSE 'Reach €6,000 Playable Bankroll to take a shot at €35 ABI' END,
+      'bankroll', 6000, 4780, v_today_noon + interval '30 days', 'active', v_today_noon - interval '26 days'
+    );
+
+  SELECT jsonb_object_agg(aid, to_jsonb(v_now_iso)) INTO v_ach_dates
+  FROM unnest(v_ach_ids) AS aid;
+
+  UPDATE public.profiles
+  SET platforms = ARRAY['pokerstars', 'ggpoker', 'winamax'],
+      achievements = v_ach_ids,
+      updated_at = now()
+  WHERE id = v_uid;
+
+  UPDATE public.user_private_config
+  SET achievement_dates = v_ach_dates,
+      updated_at = now()
+  WHERE user_id = v_uid;
+
+  PERFORM set_config('grindhub.allow_demo_transition', 'false', true);
+  PERFORM set_config('grindhub.allow_ledger_write', 'false', true);
+  PERFORM set_config('grindhub.allow_achievement_update', 'false', true);
+
+  RETURN jsonb_build_object('seeded', true);
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.seed_demo_data(TEXT) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.seed_demo_data(TEXT) TO authenticated, service_role;
+
+CREATE OR REPLACE FUNCTION public.clear_demo_data()
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY INVOKER
+SET search_path = public
+AS $$
+DECLARE
+  v_uid UUID := (SELECT auth.uid());
+BEGIN
+  IF v_uid IS NULL OR NOT private.is_active_user() THEN
+    RAISE EXCEPTION 'Authentication required';
+  END IF;
+
+  PERFORM set_config('grindhub.allow_demo_transition', 'true', true);
+  PERFORM set_config('grindhub.allow_ledger_write', 'true', true);
+  PERFORM set_config('grindhub.allow_achievement_update', 'true', true);
+
+  DELETE FROM public.bankroll_transactions WHERE user_id = v_uid;
+  DELETE FROM public.sessions WHERE user_id = v_uid;
+  DELETE FROM public.goals WHERE user_id = v_uid;
+  DELETE FROM public.social_comments WHERE author_id = v_uid;
+  DELETE FROM public.social_kudos WHERE user_id = v_uid;
+  DELETE FROM public.social_follows WHERE follower_id = v_uid;
+  DELETE FROM public.social_posts WHERE author_id = v_uid;
+  DELETE FROM public.bankroll_accounts WHERE user_id = v_uid;
+
+  UPDATE public.profiles
+  SET platforms = '{}',
+      achievements = '{}',
+      updated_at = now()
+  WHERE id = v_uid;
+
+  UPDATE public.user_private_config
+  SET demo_status = 'cleared',
+      achievement_dates = '{}'::jsonb,
+      updated_at = now()
+  WHERE user_id = v_uid;
+
+  PERFORM set_config('grindhub.allow_demo_transition', 'false', true);
+  PERFORM set_config('grindhub.allow_ledger_write', 'false', true);
+  PERFORM set_config('grindhub.allow_achievement_update', 'false', true);
+
+  RETURN jsonb_build_object('cleared', true);
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.clear_demo_data() FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.clear_demo_data() TO authenticated, service_role;
+
+-- ============================================================
+-- 7. Privacy-Aware Public Read RPCs (SECURITY DEFINER)
+-- ============================================================
+
 CREATE OR REPLACE FUNCTION public.get_player_public_stats(target_user_id UUID)
 RETURNS JSON
 LANGUAGE plpgsql
-SECURITY DEFINER SET search_path = public
+SECURITY DEFINER
+SET search_path = public
 AS $$
 DECLARE
-  v_caller UUID := (SELECT auth.uid());
   v_privacy JSONB;
   v_demo_status TEXT;
   v_total_profit NUMERIC := 0;
   v_total_buy_ins NUMERIC := 0;
   v_total_cashes NUMERIC := 0;
-  v_total_sessions INT := 0;
-  v_total_tournaments INT := 0;
-  v_cashes_count INT := 0;
-  v_total_minutes INT := 0;
+  v_total_sessions BIGINT := 0;
+  v_total_tournaments BIGINT := 0;
+  v_cashes_count BIGINT := 0;
+  v_total_minutes BIGINT := 0;
   v_biggest_win NUMERIC := 0;
   v_roi NUMERIC := 0;
   v_itm NUMERIC := 0;
@@ -508,15 +1674,21 @@ DECLARE
   v_first BOOLEAN := true;
   v_rec RECORD;
 BEGIN
-  IF v_caller IS NULL THEN
+  IF NOT private.is_active_user() THEN
     RAISE EXCEPTION 'Authentication required';
   END IF;
 
-  SELECT privacy, demo_status INTO v_privacy, v_demo_status
-  FROM public.profiles WHERE id = target_user_id;
-  IF NOT FOUND THEN RETURN NULL; END IF;
+  SELECT c.privacy, c.demo_status
+  INTO v_privacy, v_demo_status
+  FROM public.profiles p
+  LEFT JOIN public.user_private_config c ON c.user_id = p.id
+  WHERE p.id = target_user_id;
 
-  IF COALESCE(v_demo_status, 'uninitialized') = 'active' THEN
+  IF NOT FOUND THEN
+    RETURN NULL;
+  END IF;
+
+  IF COALESCE(v_demo_status, 'uninitialized') <> 'cleared' THEN
     RETURN json_build_object(
       'totalProfit', NULL, 'roi', NULL, 'itm', NULL,
       'totalSessions', NULL, 'totalTournaments', NULL,
@@ -525,19 +1697,25 @@ BEGIN
   END IF;
 
   SELECT
-    COUNT(*), COALESCE(SUM(event_count), 0), COALESCE(SUM(cashes_count), 0),
-    COALESCE(SUM(total_buy_ins), 0), COALESCE(SUM(total_cashes), 0),
-    COALESCE(SUM(total_cashes - total_buy_ins), 0), COALESCE(SUM(duration), 0),
+    COUNT(*)::bigint,
+    COALESCE(SUM(event_count), 0)::bigint,
+    COALESCE(SUM(cashes_count), 0)::bigint,
+    COALESCE(SUM(total_buy_ins), 0),
+    COALESCE(SUM(total_cashes), 0),
+    COALESCE(SUM(total_cashes - total_buy_ins), 0),
+    COALESCE(SUM(duration), 0)::bigint,
     GREATEST(COALESCE(MAX(total_cashes - total_buy_ins), 0), 0)
   INTO
     v_total_sessions, v_total_tournaments, v_cashes_count,
     v_total_buy_ins, v_total_cashes, v_total_profit, v_total_minutes, v_biggest_win
-  FROM public.sessions WHERE user_id = target_user_id;
+  FROM public.sessions
+  WHERE user_id = target_user_id;
 
   FOR v_rec IN
     SELECT (total_cashes - total_buy_ins) AS profit
-    FROM public.sessions WHERE user_id = target_user_id
-    ORDER BY date DESC, created_at DESC
+    FROM public.sessions
+    WHERE user_id = target_user_id
+    ORDER BY date DESC, created_at DESC, id DESC
   LOOP
     IF v_first THEN
       v_first := false;
@@ -551,12 +1729,16 @@ BEGIN
     END IF;
   END LOOP;
 
-  IF v_total_buy_ins > 0 THEN v_roi := ROUND(((v_total_profit / v_total_buy_ins) * 100)::NUMERIC, 2); END IF;
+  IF v_total_buy_ins > 0 THEN
+    v_roi := ROUND(((v_total_profit / v_total_buy_ins) * 100)::NUMERIC, 2);
+  END IF;
   IF v_total_tournaments > 0 THEN
     v_itm := ROUND(((v_cashes_count::NUMERIC / v_total_tournaments::NUMERIC) * 100)::NUMERIC, 2);
-    v_avg_buy_in := ROUND((v_total_buy_ins / v_total_tournaments)::NUMERIC, 2);
+    v_avg_buy_in := ROUND((v_total_buy_ins / v_total_tournaments::NUMERIC)::NUMERIC, 2);
   END IF;
-  IF v_total_minutes > 0 THEN v_hourly_rate := ROUND((v_total_profit / (v_total_minutes::NUMERIC / 60.0))::NUMERIC, 2); END IF;
+  IF v_total_minutes > 0 THEN
+    v_hourly_rate := ROUND((v_total_profit / (v_total_minutes::NUMERIC / 60.0))::NUMERIC, 2);
+  END IF;
 
   RETURN json_build_object(
     'totalProfit', CASE WHEN COALESCE((v_privacy->>'showProfit')::BOOLEAN, false) THEN v_total_profit ELSE NULL END,
@@ -578,48 +1760,74 @@ GRANT EXECUTE ON FUNCTION public.get_player_public_stats(UUID) TO authenticated,
 CREATE OR REPLACE FUNCTION public.get_community_leaderboard()
 RETURNS JSONB
 LANGUAGE plpgsql
-SECURITY DEFINER SET search_path = public
+SECURITY DEFINER
+SET search_path = public
 AS $$
-DECLARE
-  v_caller UUID := (SELECT auth.uid());
 BEGIN
-  IF v_caller IS NULL THEN
+  IF NOT private.is_active_user() THEN
     RAISE EXCEPTION 'Authentication required';
   END IF;
 
   RETURN COALESCE((
-    SELECT jsonb_agg(row_to_json(t)::jsonb)
-    FROM (
+    WITH eligible_profiles AS (
       SELECT
         pr.id,
-        pr.display_name AS name,
+        pr.display_name,
         pr.username,
-        pr.avatar_url AS avatar,
-        COUNT(s.id)::int AS "sessionsLogged",
-        COALESCE(SUM(s.event_count), 0)::int AS "mttsLogged",
+        pr.avatar_url,
+        pr.display_currency,
+        c.privacy
+      FROM public.profiles pr
+      JOIN public.user_private_config c ON c.user_id = pr.id
+      WHERE c.demo_status = 'cleared'
+        AND COALESCE((c.privacy->>'showVolume')::boolean, true) = true
+    ),
+    session_agg AS (
+      SELECT
+        s.user_id,
+        COUNT(s.id)::bigint AS sessions_logged,
+        COALESCE(SUM(s.event_count), 0)::bigint AS mtts_logged,
+        COALESCE(SUM(s.total_buy_ins), 0) AS total_buy_ins,
+        COALESCE(SUM(s.total_cashes - s.total_buy_ins), 0) AS total_profit
+      FROM public.sessions s
+      JOIN eligible_profiles ep ON ep.id = s.user_id
+      GROUP BY s.user_id
+      HAVING COUNT(s.id) > 0
+    ),
+    kudos_agg AS (
+      SELECT
+        sp.author_id,
+        COUNT(k.user_id)::bigint AS kudos_received
+      FROM public.social_posts sp
+      JOIN public.social_kudos k ON k.post_id = sp.id
+      WHERE sp.is_public = true
+      GROUP BY sp.author_id
+    )
+    SELECT jsonb_agg(row_to_json(t)::jsonb ORDER BY t."mttsLogged" DESC, t."kudosReceived" DESC, t.id ASC)
+    FROM (
+      SELECT
+        ep.id,
+        ep.display_name AS name,
+        ep.username,
+        ep.avatar_url AS avatar,
+        ep.display_currency AS currency,
+        sa.sessions_logged AS "sessionsLogged",
+        sa.mtts_logged AS "mttsLogged",
         CASE
-          WHEN COALESCE((pr.privacy->>'showProfit')::boolean, false)
-          THEN COALESCE(SUM(s.total_cashes - s.total_buy_ins), 0)
+          WHEN COALESCE((ep.privacy->>'showProfit')::boolean, false)
+          THEN sa.total_profit
           ELSE NULL
         END AS "netProfit",
         CASE
-          WHEN COALESCE((pr.privacy->>'showROI')::boolean, true) AND COALESCE(SUM(s.total_buy_ins), 0) > 0
-          THEN ROUND(((SUM(s.total_cashes - s.total_buy_ins) / SUM(s.total_buy_ins)) * 100)::numeric, 1)
+          WHEN COALESCE((ep.privacy->>'showROI')::boolean, true) AND sa.total_buy_ins > 0
+          THEN ROUND(((sa.total_profit / sa.total_buy_ins) * 100)::numeric, 1)
           ELSE NULL
         END AS roi,
-        (
-          SELECT COUNT(*)::int
-          FROM public.social_kudos k
-          JOIN public.social_posts sp ON sp.id = k.post_id
-          WHERE sp.author_id = pr.id
-        ) AS "kudosReceived"
-      FROM public.profiles pr
-      LEFT JOIN public.sessions s ON s.user_id = pr.id
-      WHERE COALESCE(pr.demo_status, 'uninitialized') <> 'active'
-        AND COALESCE((pr.privacy->>'showVolume')::boolean, true) = true
-      GROUP BY pr.id, pr.display_name, pr.username, pr.avatar_url, pr.privacy
-      HAVING COUNT(s.id) > 0
-      ORDER BY COALESCE(SUM(s.event_count), 0) DESC, "kudosReceived" DESC
+        COALESCE(ka.kudos_received, 0)::bigint AS "kudosReceived"
+      FROM eligible_profiles ep
+      JOIN session_agg sa ON sa.user_id = ep.id
+      LEFT JOIN kudos_agg ka ON ka.author_id = ep.id
+      ORDER BY sa.mtts_logged DESC, COALESCE(ka.kudos_received, 0) DESC, ep.id ASC
       LIMIT 10
     ) t
   ), '[]'::jsonb);
@@ -629,12 +1837,171 @@ $$;
 REVOKE ALL ON FUNCTION public.get_community_leaderboard() FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.get_community_leaderboard() TO authenticated, service_role;
 
--- 6. Idempotent Legacy Cleanup & Data Normalization
-DROP FUNCTION IF EXISTS public.get_trending_discussions();
-DROP FUNCTION IF EXISTS public.update_account_balance(UUID, NUMERIC);
-DROP INDEX IF EXISTS public.idx_sessions_user_id;
-DROP INDEX IF EXISTS public.idx_goals_user_id;
-DROP INDEX IF EXISTS public.idx_bankroll_transactions_user_id;
-DROP INDEX IF EXISTS public.idx_bankroll_transactions_date;
-ALTER TABLE public.profiles ALTER COLUMN years_playing SET DEFAULT 0;
-UPDATE public.bankroll_transactions SET type = 'adjustment' WHERE notes = 'Quick sync' AND type = 'session_result';
+CREATE OR REPLACE FUNCTION public.fetch_social_feed(
+  p_mode TEXT DEFAULT 'global',
+  p_cursor_created_at TIMESTAMPTZ DEFAULT NULL,
+  p_cursor_id UUID DEFAULT NULL,
+  p_limit INT DEFAULT 20
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_caller UUID := (SELECT auth.uid());
+  v_limit INT := LEAST(GREATEST(COALESCE(p_limit, 20), 1), 50);
+  v_mode TEXT := CASE WHEN p_mode = 'following' THEN 'following' ELSE 'global' END;
+  v_result JSONB;
+BEGIN
+  IF v_caller IS NULL OR NOT private.is_active_user() THEN
+    RAISE EXCEPTION 'Authentication required';
+  END IF;
+
+  WITH page_plus_one AS (
+    SELECT
+      sp.id,
+      sp.author_id,
+      sp.type,
+      sp.content,
+      sp.data,
+      sp.session_data,
+      sp.is_public,
+      sp.created_at,
+      pr.username AS author_username,
+      pr.display_name AS author_display_name,
+      pr.avatar_url AS author_avatar_url,
+      pr.display_currency AS author_display_currency
+    FROM public.social_posts sp
+    JOIN public.profiles pr ON pr.id = sp.author_id
+    LEFT JOIN public.user_private_config cfg ON cfg.user_id = sp.author_id
+    WHERE (sp.author_id = v_caller OR (sp.is_public = true AND COALESCE(cfg.demo_status, 'uninitialized') <> 'active'))
+      AND (
+        v_mode = 'global'
+        OR sp.author_id = v_caller
+        OR EXISTS (
+          SELECT 1 FROM public.social_follows sf
+          WHERE sf.follower_id = v_caller AND sf.following_id = sp.author_id
+        )
+      )
+      AND (
+        p_cursor_created_at IS NULL
+        OR (sp.created_at, sp.id) < (p_cursor_created_at, COALESCE(p_cursor_id, 'ffffffff-ffff-ffff-ffff-ffffffffffff'::uuid))
+      )
+    ORDER BY sp.created_at DESC, sp.id DESC
+    LIMIT v_limit + 1
+  ),
+  meta AS (
+    SELECT (COUNT(*) > v_limit) AS has_more FROM page_plus_one
+  ),
+  page AS (
+    SELECT * FROM page_plus_one
+    ORDER BY created_at DESC, id DESC
+    LIMIT v_limit
+  ),
+  kudos_stats AS (
+    SELECT
+      k.post_id,
+      COUNT(*)::int AS kudos_count,
+      bool_or(k.user_id = v_caller) AS viewer_has_kudoed
+    FROM public.social_kudos k
+    JOIN page p ON p.id = k.post_id
+    GROUP BY k.post_id
+  ),
+  comment_counts AS (
+    SELECT
+      c.post_id,
+      COUNT(*)::int AS comments_count
+    FROM public.social_comments c
+    JOIN page p ON p.id = c.post_id
+    GROUP BY c.post_id
+  ),
+  recent_comments AS (
+    SELECT
+      ranked.post_id,
+      jsonb_agg(
+        jsonb_build_object(
+          'id', ranked.id,
+          'author_id', ranked.author_id,
+          'content', ranked.content,
+          'created_at', ranked.created_at,
+          'author', jsonb_build_object(
+            'id', ranked.c_author_id,
+            'username', ranked.c_username,
+            'display_name', ranked.c_display_name,
+            'avatar_url', ranked.c_avatar_url,
+            'display_currency', ranked.c_display_currency
+          )
+        )
+        ORDER BY ranked.created_at ASC, ranked.id ASC
+      ) AS comments_json
+    FROM (
+      SELECT
+        c.id,
+        c.post_id,
+        c.author_id,
+        c.content,
+        c.created_at,
+        cpr.id AS c_author_id,
+        cpr.username AS c_username,
+        cpr.display_name AS c_display_name,
+        cpr.avatar_url AS c_avatar_url,
+        cpr.display_currency AS c_display_currency,
+        row_number() OVER (PARTITION BY c.post_id ORDER BY c.created_at DESC, c.id DESC) AS rn
+      FROM public.social_comments c
+      JOIN page p ON p.id = c.post_id
+      JOIN public.profiles cpr ON cpr.id = c.author_id
+    ) ranked
+    WHERE ranked.rn <= 20
+    GROUP BY ranked.post_id
+  )
+  SELECT jsonb_build_object(
+    'posts', COALESCE((
+      SELECT jsonb_agg(
+        jsonb_build_object(
+          'id', p.id,
+          'author_id', p.author_id,
+          'type', p.type,
+          'content', p.content,
+          'data', p.data,
+          'session_data', p.session_data,
+          'is_public', p.is_public,
+          'created_at', p.created_at,
+          'author', jsonb_build_object(
+            'id', p.author_id,
+            'username', p.author_username,
+            'display_name', p.author_display_name,
+            'avatar_url', p.author_avatar_url,
+            'display_currency', p.author_display_currency
+          ),
+          'kudosCount', COALESCE(ks.kudos_count, 0),
+          'viewerHasKudoed', COALESCE(ks.viewer_has_kudoed, false),
+          'commentsCount', COALESCE(cc.comments_count, 0),
+          'comments', COALESCE(rc.comments_json, '[]'::jsonb)
+        )
+        ORDER BY p.created_at DESC, p.id DESC
+      )
+      FROM page p
+      LEFT JOIN kudos_stats ks ON ks.post_id = p.id
+      LEFT JOIN comment_counts cc ON cc.post_id = p.id
+      LEFT JOIN recent_comments rc ON rc.post_id = p.id
+    ), '[]'::jsonb),
+    'hasMore', (SELECT has_more FROM meta)
+  )
+  INTO v_result;
+
+  RETURN v_result;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.fetch_social_feed(TEXT, TIMESTAMPTZ, UUID, INT) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.fetch_social_feed(TEXT, TIMESTAMPTZ, UUID, INT) TO authenticated, service_role;
+
+-- ============================================================
+-- 8. Least-Privilege Table Grants
+-- ============================================================
+REVOKE ALL ON ALL TABLES IN SCHEMA public FROM anon;
+REVOKE TRUNCATE, REFERENCES, TRIGGER ON ALL TABLES IN SCHEMA public FROM authenticated;
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO authenticated;
+REVOKE DELETE ON public.profiles FROM authenticated;
+REVOKE DELETE ON public.user_private_config FROM authenticated;
