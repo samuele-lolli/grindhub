@@ -13,6 +13,8 @@ import {
   Tooltip,
   Legend,
   Filler,
+  type TooltipItem,
+  type ScriptableContext,
 } from 'chart.js';
 import dynamic from 'next/dynamic';
 import {
@@ -33,6 +35,7 @@ import { useSettingsStore } from '@/stores/settings-store';
 import { useI18n } from '@/i18n';
 import {
   formatCurrency,
+  getCurrencySymbol,
   formatPercent,
   formatNumber,
   getSessionProfit,
@@ -80,7 +83,7 @@ export default function AnalyticsPage() {
   const transactions = useBankrollStore((s) => s.transactions);
   const settings = useSettingsStore((s) => s.settings);
   const currency = settings?.currency || 'EUR';
-  const sym = currency === 'USD' ? '$' : currency === 'GBP' ? '£' : '€';
+  const sym = getCurrencySymbol(currency);
   const [filter, setFilter] = useState<TimeFilter>('all');
   const [showAllMonths, setShowAllMonths] = useState(false);
 
@@ -95,38 +98,43 @@ export default function AnalyticsPage() {
   // Deep MTT Telemetry: ATH, Current Drawdown, Max Drawdown, Worst Session, Grind Speed
   const deepMetrics = useMemo(() => {
     const sorted = sortSessionsAsc(filtered);
-    let running = 0;
-    let peak = 0;
-    let maxDrawdown = 0;
-    let worstSession = 0;
+    let runningCents = 0;
+    let peakCents = 0;
+    let totalCashes = 0;
 
     sorted.forEach((s) => {
-      const p = getSessionProfit(s);
-      if (p < worstSession) worstSession = p;
-      running += p;
-      if (running > peak) peak = running;
-      const dd = peak - running;
-      if (dd > maxDrawdown) maxDrawdown = dd;
+      const pCents = Math.round(getSessionProfit(s) * 100);
+      runningCents += pCents;
+      if (runningCents > peakCents) peakCents = runningCents;
+      totalCashes += Number.isFinite(s.cashesCount) ? s.cashesCount : 0;
     });
 
-    const currentDrawdown = Math.max(0, Math.round((peak - running) * 100) / 100);
+    const maxDrawdown = stats.maxDrawdown ?? 0;
+    const worstSession = stats.worstLoss ?? 0;
+    const currentDrawdown = Math.max(0, (peakCents - runningCents) / 100);
     const currentDrawdownAbis = stats.avgBuyIn > 0 ? currentDrawdown / stats.avgBuyIn : 0;
     const maxDrawdownAbis = stats.avgBuyIn > 0 ? maxDrawdown / stats.avgBuyIn : 0;
-    const totalHours = filtered.reduce((sum, s) => sum + s.duration / 60, 0);
-    const totalCashes = filtered.reduce((sum, s) => sum + s.cashesCount, 0);
-    const mttsPerHour = totalHours > 0 ? stats.totalTournaments / totalHours : 0;
+    const mttsPerHour =
+      stats.totalHoursPlayed > 0 ? stats.totalTournaments / stats.totalHoursPlayed : 0;
 
     return {
-      peak: Math.round(peak * 100) / 100,
+      peak: peakCents / 100,
       currentDrawdown,
       currentDrawdownAbis,
-      maxDrawdown: Math.round(maxDrawdown * 100) / 100,
+      maxDrawdown,
       maxDrawdownAbis,
       worstSession,
       totalCashes,
       mttsPerHour,
     };
-  }, [filtered, stats.avgBuyIn, stats.totalTournaments]);
+  }, [
+    filtered,
+    stats.avgBuyIn,
+    stats.totalTournaments,
+    stats.maxDrawdown,
+    stats.worstLoss,
+    stats.totalHoursPlayed,
+  ]);
 
   // 8 Telemetry KPI Cards
   const statCards = useMemo(() => {
@@ -301,8 +309,7 @@ export default function AnalyticsPage() {
           data,
           fill: true,
           borderColor: color,
-          // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          backgroundColor: (ctx: any) => {
+          backgroundColor: (ctx: ScriptableContext<'line'>) => {
             const chart = ctx.chart;
             const { ctx: c, chartArea } = chart;
             if (!chartArea) return `rgba(${rgbColor},0.1)`;
@@ -335,8 +342,7 @@ export default function AnalyticsPage() {
           data: curve.values,
           fill: true,
           borderColor: '#00d2ff',
-          // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          backgroundColor: (ctx: any) => {
+          backgroundColor: (ctx: ScriptableContext<'line'>) => {
             const chart = ctx.chart;
             const { ctx: c, chartArea } = chart;
             if (!chartArea) return 'rgba(0,210,255,0.1)';
@@ -367,7 +373,7 @@ export default function AnalyticsPage() {
     const includeYear =
       sorted.length > 1 &&
       isoToDateInput(sorted[0].date).slice(0, 4) !==
-        isoToDateInput(sorted[sorted.length - 1].date).slice(0, 4);
+      isoToDateInput(sorted[sorted.length - 1].date).slice(0, 4);
 
     const allPoints: { label: string; roi: number; abi: number }[] = [];
     for (let idx = 0; idx < sorted.length; idx++) {
@@ -679,6 +685,16 @@ export default function AnalyticsPage() {
     [allMonthlyPerformance, showAllMonths],
   );
 
+  const roomProfitChartData = useMemo(
+    () => ({ labels: roomProfitData.labels, datasets: roomProfitData.datasets }),
+    [roomProfitData.labels, roomProfitData.datasets],
+  );
+
+  const grindIntensityChartData = useMemo(
+    () => ({ labels: grindIntensityChart.labels, datasets: grindIntensityChart.datasets }),
+    [grindIntensityChart.labels, grindIntensityChart.datasets],
+  );
+
   // Memoized Chart Options
   const currencyLineOptions = useMemo(
     () => ({
@@ -693,22 +709,21 @@ export default function AnalyticsPage() {
           padding: 12,
           displayColors: false,
           callbacks: {
-            // eslint-disable-next-line @typescript-eslint/no-explicit-any
-            label: (ctx: any) => formatCurrency(Number(ctx.raw || 0), currency, true),
+            label: (ctx: TooltipItem<'line'> | TooltipItem<'bar'>) =>
+              formatCurrency(Number(ctx.raw || 0), currency, true),
           },
         },
       },
       scales: {
         x: {
           grid: { color: 'rgba(255,255,255,0.04)' },
-          ticks: { color: '#64748b', maxTicksLimit: 12, maxRotation: 45 },
+          ticks: { color: '#64748b', maxTicksLimit: 7, maxRotation: 30, autoSkip: true },
         },
         y: {
           grid: { color: 'rgba(255,255,255,0.04)' },
           ticks: {
             color: '#64748b',
-            // eslint-disable-next-line @typescript-eslint/no-explicit-any
-            callback: (v: any) => {
+            callback: (v: string | number) => {
               const num = Number(v || 0);
               return formatCurrency(num, currency, false, {
                 showDecimals: Number.isInteger(num) ? false : undefined,
@@ -729,8 +744,8 @@ export default function AnalyticsPage() {
         tooltip: {
           ...currencyLineOptions.plugins.tooltip,
           callbacks: {
-            // eslint-disable-next-line @typescript-eslint/no-explicit-any
-            label: (ctx: any) => formatCurrency(Number(ctx.raw || 0), currency, false),
+            label: (ctx: TooltipItem<'line'>) =>
+              formatCurrency(Number(ctx.raw || 0), currency, false),
           },
         },
       },
@@ -755,8 +770,7 @@ export default function AnalyticsPage() {
           bodyColor: '#cbd5e1',
           padding: 12,
           callbacks: {
-            // eslint-disable-next-line @typescript-eslint/no-explicit-any
-            label: (ctx: any) => {
+            label: (ctx: TooltipItem<'line'>) => {
               if (ctx.dataset.yAxisID === 'yRoi') {
                 return `${t.analytics.rollingRoiLabel}: ${formatPercent(Number(ctx.raw || 0), 1)}`;
               }
@@ -768,14 +782,13 @@ export default function AnalyticsPage() {
       scales: {
         x: {
           grid: { color: 'rgba(255,255,255,0.04)' },
-          ticks: { color: '#64748b', maxTicksLimit: 10, maxRotation: 35 },
+          ticks: { color: '#64748b', maxTicksLimit: 7, maxRotation: 30, autoSkip: true },
         },
         yRoi: {
           type: 'linear' as const,
           position: 'left' as const,
           grid: { color: 'rgba(255,255,255,0.04)' },
-          // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          ticks: { color: '#00e599', callback: (v: any) => `${v}%` },
+          ticks: { color: '#00e599', callback: (v: string | number) => `${v}%` },
         },
         yAbi: {
           type: 'linear' as const,
@@ -783,8 +796,7 @@ export default function AnalyticsPage() {
           grid: { drawOnChartArea: false },
           ticks: {
             color: '#9d5cff',
-            // eslint-disable-next-line @typescript-eslint/no-explicit-any
-            callback: (v: any) => {
+            callback: (v: string | number) => {
               const num = Number(v || 0);
               return formatCurrency(num, currency, false, {
                 showDecimals: Number.isInteger(num) ? false : undefined,
@@ -805,8 +817,7 @@ export default function AnalyticsPage() {
         tooltip: {
           ...currencyLineOptions.plugins.tooltip,
           callbacks: {
-            // eslint-disable-next-line @typescript-eslint/no-explicit-any
-            label: (ctx: any) => `ROI: ${formatPercent(Number(ctx.raw || 0), 1)}`,
+            label: (ctx: TooltipItem<'bar'>) => `ROI: ${formatPercent(Number(ctx.raw || 0), 1)}`,
           },
         },
       },
@@ -814,8 +825,7 @@ export default function AnalyticsPage() {
         ...currencyLineOptions.scales,
         y: {
           ...currencyLineOptions.scales.y,
-          // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          ticks: { color: '#64748b', callback: (v: any) => `${v}%` },
+          ticks: { color: '#64748b', callback: (v: string | number) => `${v}%` },
         },
       },
     }),
@@ -830,8 +840,7 @@ export default function AnalyticsPage() {
         tooltip: {
           ...currencyLineOptions.plugins.tooltip,
           callbacks: {
-            // eslint-disable-next-line @typescript-eslint/no-explicit-any
-            label: (ctx: any) =>
+            label: (ctx: TooltipItem<'bar'>) =>
               `${ctx.raw} ${t.profile.sessions} (1x ABI ≈ ${formatCurrency(resultsDistribution.abiUnit, currency)})`,
           },
         },
@@ -840,8 +849,7 @@ export default function AnalyticsPage() {
         ...currencyLineOptions.scales,
         y: {
           ...currencyLineOptions.scales.y,
-          // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          ticks: { color: '#64748b', precision: 0, callback: (v: any) => v },
+          ticks: { color: '#64748b', precision: 0, callback: (v: string | number) => v },
         },
       },
     }),
@@ -865,8 +873,8 @@ export default function AnalyticsPage() {
           bodyColor: '#cbd5e1',
           padding: 12,
           callbacks: {
-            // eslint-disable-next-line @typescript-eslint/no-explicit-any
-            label: (ctx: any) => `${ctx.label}: ${ctx.raw} ${t.profile.sessions.toLowerCase()}`,
+            label: (ctx: TooltipItem<'doughnut'>) =>
+              `${ctx.label}: ${ctx.raw} ${t.profile.sessions.toLowerCase()}`,
           },
         },
       },
@@ -1024,7 +1032,7 @@ export default function AnalyticsPage() {
           <div className={styles.chartWrap}>
             {roomProfitData.labels.length > 0 ? (
               <Bar
-                data={{ labels: roomProfitData.labels, datasets: roomProfitData.datasets }}
+                data={roomProfitChartData}
                 options={currencyLineOptions}
               />
             ) : (
@@ -1053,7 +1061,7 @@ export default function AnalyticsPage() {
           </h3>
           <div className={styles.chartWrap}>
             <Bar
-              data={{ labels: grindIntensityChart.labels, datasets: grindIntensityChart.datasets }}
+              data={grindIntensityChartData}
               options={percentBarOptions}
             />
           </div>

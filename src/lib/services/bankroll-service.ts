@@ -12,37 +12,6 @@ import type {
 const SID_REGEX = /\s*\[sid:([a-f0-9-]+)\]/gi;
 const TID_REGEX = /\[tid:([a-f0-9-]+)\]\s*/gi;
 
-function parseLegacyNotesMetadata(rawNotes: string | null | undefined): {
-  notes: string;
-  sessionId?: string;
-  transferGroupId?: string;
-} {
-  if (!rawNotes) return { notes: '' };
-  let clean = rawNotes;
-  let sessionId: string | undefined;
-  let transferGroupId: string | undefined;
-
-  SID_REGEX.lastIndex = 0;
-  const sidMatch = SID_REGEX.exec(clean);
-  if (sidMatch) {
-    sessionId = sidMatch[1];
-  }
-  clean = clean.replace(SID_REGEX, '');
-
-  TID_REGEX.lastIndex = 0;
-  const tidMatch = TID_REGEX.exec(clean);
-  if (tidMatch) {
-    transferGroupId = tidMatch[1];
-  }
-  clean = clean.replace(TID_REGEX, '');
-
-  return {
-    notes: clean.trim(),
-    sessionId,
-    transferGroupId,
-  };
-}
-
 /** Strips any user-typed `[sid:...]` or `[tid:...]` metadata tags from transaction notes. */
 export function sanitizeBankrollNotes(notes?: string | null): string {
   if (!notes) return '';
@@ -63,7 +32,6 @@ export function mapRawBankrollAccount(d: Record<string, unknown>): BankrollAccou
 }
 
 export function mapRawBankrollTx(d: Record<string, unknown>): BankrollTransaction {
-  const parsed = parseLegacyNotesMetadata(d.notes as string | null | undefined);
   const colSessionId = d.session_id ?? d.sessionId;
   const colTransferGroupId = d.transfer_group_id ?? d.transferGroupId;
 
@@ -73,9 +41,9 @@ export function mapRawBankrollTx(d: Record<string, unknown>): BankrollTransactio
     type: d.type as BankrollTransaction['type'],
     amount: Number(d.amount ?? 0),
     date: String(d.date),
-    notes: parsed.notes,
-    sessionId: colSessionId ? String(colSessionId) : parsed.sessionId,
-    transferGroupId: colTransferGroupId ? String(colTransferGroupId) : parsed.transferGroupId,
+    notes: sanitizeBankrollNotes(d.notes as string | null | undefined),
+    sessionId: colSessionId ? String(colSessionId) : undefined,
+    transferGroupId: colTransferGroupId ? String(colTransferGroupId) : undefined,
     createdAt: String(d.created_at ?? d.createdAt ?? new Date().toISOString()),
   };
 }
@@ -329,6 +297,46 @@ export const bankrollService = {
       updatedAccounts: rawUpdated.map((r) => ({
         id: String(r.id),
         balance: Number(r.balance),
+      })),
+    };
+  },
+
+  /**
+   * Atomically reconciles multiple account balances in a single Quick Sync batch RPC,
+   * computing adjustment deltas against live server balances under row locks.
+   */
+  async syncAccountBalancesBatch(
+    entries: Array<{ accountId: string; newBalance: number }>,
+    dateIso: string,
+    notes?: string,
+  ): Promise<{
+    transactions: BankrollTransaction[];
+    updatedAccounts: Array<{ id: string; balance: number }>;
+  }> {
+    if (entries.length === 0) {
+      return { transactions: [], updatedAccounts: [] };
+    }
+
+    const cleanNotes = sanitizeBankrollNotes(notes) || 'Quick sync';
+    const { data, error } = await supabase.rpc('batch_sync_account_balances', {
+      p_entries: entries,
+      p_date: dateIso,
+      p_notes: cleanNotes,
+    });
+
+    if (error) throw error;
+
+    const payload = (data || {}) as {
+      transactions?: Record<string, unknown>[];
+      updatedAccounts?: Array<{ id: string; balance: number }>;
+      updated_accounts?: Array<{ id: string; balance: number }>;
+    };
+
+    return {
+      transactions: (payload.transactions ?? []).map(mapRawBankrollTx),
+      updatedAccounts: (payload.updatedAccounts ?? payload.updated_accounts ?? []).map((a) => ({
+        id: String(a.id),
+        balance: Number(a.balance),
       })),
     };
   },

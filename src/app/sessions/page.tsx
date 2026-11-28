@@ -38,8 +38,8 @@ import {
   cn,
   dateInputToIso,
   isoToDateInput,
-  downloadCsv,
 } from '@/lib/utils';
+import { exportSessionsCsv } from '@/lib/exports';
 import type { Session, Platform } from '@/types';
 import { Tooltip } from '@/components/ui/Tooltip';
 import styles from './page.module.css';
@@ -710,48 +710,12 @@ export default function SessionsPage() {
     [deletingId, deleteSession, toast, t.sessions],
   );
 
-  // ── Export CSV ──
+  // ── Export CSV (unified with Settings) ──
   const handleExportCsv = useCallback(() => {
     if (filtered.length === 0) return;
-    const rows = filtered.map((s) => {
-      const profit = getSessionProfit(s);
-      const roi = s.totalBuyIns > 0 ? ((profit / s.totalBuyIns) * 100).toFixed(2) : '0.00';
-      const abi = s.eventCount > 0 ? (s.totalBuyIns / s.eventCount).toFixed(2) : '0.00';
-      return [
-        isoToDateInput(s.date),
-        s.platforms.map((p) => platformLabels[p] || p).join(' | '),
-        s.duration,
-        s.eventCount,
-        s.cashesCount,
-        s.totalBuyIns.toFixed(2),
-        s.totalCashes.toFixed(2),
-        profit.toFixed(2),
-        settings.currency,
-        roi,
-        abi,
-        s.notes || '',
-      ];
-    });
-    downloadCsv(
-      `grindhub-sessions-${getTodayDateInput()}.csv`,
-      [
-        'Date',
-        'Platforms',
-        'Duration_Min',
-        'Events_MTT',
-        'Cashes_ITM',
-        'Total_BuyIns',
-        'Total_Cashes',
-        'Net_Profit',
-        'Currency',
-        'ROI_Pct',
-        'Session_ABI',
-        'Notes',
-      ],
-      rows,
-    );
+    exportSessionsCsv(filtered, locale, settings.currency);
     toast.success(t.sessions.exportedToast);
-  }, [filtered, settings.currency, toast, t.sessions.exportedToast]);
+  }, [filtered, locale, settings.currency, toast, t.sessions.exportedToast]);
 
   const showBountyHint =
     !formErrors.totalCashes &&

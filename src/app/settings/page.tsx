@@ -17,6 +17,8 @@ import {
   ExternalLink,
   Cookie,
   RotateCcw,
+  Ban,
+  ShieldCheck,
 } from 'lucide-react';
 import { useSettingsStore } from '@/stores/settings-store';
 import { useProfileStore } from '@/stores/profile-store';
@@ -25,8 +27,10 @@ import { useBankrollStore } from '@/stores/bankroll-store';
 import { useGoalsStore } from '@/stores/goals-store';
 import { useSocialStore } from '@/stores/social-store';
 import { socialService } from '@/lib/services/social-service';
+import { profileService } from '@/lib/services/profile-service';
+import { exportBankrollLedgerCsv, exportSessionsCsv } from '@/lib/exports';
 import { useI18n } from '@/i18n';
-import { cn, platformLabels, downloadCsv, downloadJson, getSessionProfit } from '@/lib/utils';
+import { cn, platformLabels, downloadJson } from '@/lib/utils';
 import { Avatar } from '@/components/ui/Avatar';
 import { useToast } from '@/components/ui/Toast';
 import type { Currency, AppSettings, Platform, GameType, Locale, PlayerProfile } from '@/types';
@@ -37,44 +41,18 @@ import styles from './page.module.css';
 
 const PRESET_AVATARS = [
   '', // Default initials
-  'https://api.dicebear.com/9.x/micah/svg?seed=Felix',
-  'https://api.dicebear.com/9.x/micah/svg?seed=Aneka',
-  'https://api.dicebear.com/9.x/micah/svg?seed=Jasper',
-  'https://api.dicebear.com/9.x/micah/svg?seed=Mia',
-  'https://api.dicebear.com/9.x/micah/svg?seed=Leo',
-  'https://api.dicebear.com/9.x/micah/svg?seed=Zoe',
-  'https://api.dicebear.com/9.x/adventurer/svg?seed=Jack',
-  'https://api.dicebear.com/9.x/adventurer/svg?seed=Lily',
-  'https://api.dicebear.com/9.x/adventurer/svg?seed=Oliver',
-  'https://api.dicebear.com/9.x/adventurer/svg?seed=Chloe',
-  'https://api.dicebear.com/9.x/bottts/svg?seed=Grinder',
-  'https://api.dicebear.com/9.x/bottts/svg?seed=Pro',
-  'https://api.dicebear.com/9.x/bottts/svg?seed=Alpha',
-  'https://api.dicebear.com/9.x/bottts/svg?seed=Beta',
-  'https://api.dicebear.com/9.x/avataaars/svg?seed=Alex',
-  'https://api.dicebear.com/9.x/avataaars/svg?seed=Sarah',
-  'https://api.dicebear.com/9.x/avataaars/svg?seed=Ryan',
-  'https://api.dicebear.com/9.x/avataaars/svg?seed=Emma',
-  'https://api.dicebear.com/9.x/notionists/svg?seed=Jack',
-  'https://api.dicebear.com/9.x/notionists/svg?seed=Jocelyn',
-  'https://api.dicebear.com/9.x/notionists/svg?seed=Aidan',
-  'https://api.dicebear.com/9.x/notionists/svg?seed=Brooklynn',
-  'https://api.dicebear.com/9.x/fun-emoji/svg?seed=Happy',
-  'https://api.dicebear.com/9.x/fun-emoji/svg?seed=Cool',
-  'https://api.dicebear.com/9.x/fun-emoji/svg?seed=Nerd',
-  'https://api.dicebear.com/9.x/fun-emoji/svg?seed=Love',
-  'https://api.dicebear.com/9.x/lorelei/svg?seed=Luna',
-  'https://api.dicebear.com/9.x/lorelei/svg?seed=Milo',
-  'https://api.dicebear.com/9.x/lorelei/svg?seed=Nala',
-  'https://api.dicebear.com/9.x/lorelei/svg?seed=Simba',
-  'https://api.dicebear.com/9.x/pixel-art/svg?seed=Hero',
-  'https://api.dicebear.com/9.x/pixel-art/svg?seed=Mage',
-  'https://api.dicebear.com/9.x/pixel-art/svg?seed=Rogue',
-  'https://api.dicebear.com/9.x/pixel-art/svg?seed=Knight',
-  'https://api.dicebear.com/9.x/big-smile/svg?seed=Grind',
-  'https://api.dicebear.com/9.x/big-smile/svg?seed=Poker',
-  'https://api.dicebear.com/9.x/big-smile/svg?seed=Cards',
-  'https://api.dicebear.com/9.x/big-smile/svg?seed=Chips',
+  '/avatars/spade-neon.svg',
+  '/avatars/diamond-cyan.svg',
+  '/avatars/club-emerald.svg',
+  '/avatars/heart-crimson.svg',
+  '/avatars/crown-gold.svg',
+  '/avatars/shark-pro.svg',
+  '/avatars/icm-bot.svg',
+  '/avatars/bounty-hunter.svg',
+  '/avatars/final-table.svg',
+  '/avatars/deep-stack.svg',
+  '/avatars/solver-ace.svg',
+  '/avatars/high-roller.svg',
 ];
 
 const USERNAME_REGEX = /^[a-zA-Z0-9_]{3,30}$/;
@@ -91,6 +69,7 @@ function pickEditableProfile(p: PlayerProfile | null) {
     preferredStakes: p.preferredStakes ?? '',
     avatar: p.avatar ?? '',
     platforms: p.platforms ?? [],
+    isDiscoverable: p.isDiscoverable ?? true,
     privacy: p.privacy,
   };
 }
@@ -113,6 +92,9 @@ export default function SettingsPage() {
   const accounts = useBankrollStore((s) => s.accounts);
   const transactions = useBankrollStore((s) => s.transactions);
   const goals = useGoalsStore((s) => s.goals);
+  const blockedUsers = useSocialStore((s) => s.blockedUsers);
+  const loadBlockedUsers = useSocialStore((s) => s.loadBlockedUsers);
+  const unblockUser = useSocialStore((s) => s.unblockUser);
 
   const [activeTab, setActiveTab] = useState<'general' | 'profile' | 'privacy'>('general');
   const [localSettings, setLocalSettings] = useState<AppSettings>({
@@ -262,33 +244,52 @@ export default function SettingsPage() {
     }
 
     setIsSaving(true);
+    const privacyChanged =
+      JSON.stringify(localProfile.privacy) !== JSON.stringify(profile?.privacy);
+    const discoverableChanged =
+      (localProfile.isDiscoverable ?? true) !== (profile?.isDiscoverable ?? true);
+
     try {
-      await updateProfile(localProfile.id, {
+      if (currencyChanged) {
+        await useBankrollStore.getState().updateAllAccountsCurrency(localSettings.currency);
+      }
+
+      const profileUpdatePayload: Partial<PlayerProfile> = {
         username: normalizedUsername,
         displayName: localProfile.displayName.trim() || normalizedUsername,
         country: localProfile.country.trim(),
         bio: localProfile.bio.trim(),
         privacy: localProfile.privacy,
+        isDiscoverable: localProfile.isDiscoverable ?? true,
         avatar: localProfile.avatar,
         yearsPlaying: Math.round(years),
         primaryGameType: localProfile.primaryGameType || 'mtt',
         preferredStakes: localProfile.preferredStakes || '',
         platforms: localProfile.platforms,
-        preferences: currencyChanged
-          ? { ...localSettings, currency: settings.currency }
-          : localSettings,
-        displayCurrency: currencyChanged ? settings.currency : localSettings.currency,
-      });
+        preferences: localSettings,
+        displayCurrency: localSettings.currency,
+      };
 
-      if (currencyChanged) {
-        await useBankrollStore.getState().updateAllAccountsCurrency(localSettings.currency);
-        const latestProfile = useProfileStore.getState().profile;
-        if (latestProfile && latestProfile.id === localProfile.id) {
-          useProfileStore.getState().setupProfile({
-            ...latestProfile,
-            displayCurrency: localSettings.currency,
-            preferences: localSettings,
-          });
+      try {
+        await updateProfile(localProfile.id, profileUpdatePayload);
+      } catch (profileErr) {
+        const pgErr = profileErr as { code?: string; message?: string } | null;
+        const isAvatarCheckErr =
+          pgErr?.code === '23514' &&
+          typeof pgErr?.message === 'string' &&
+          pgErr.message.includes('chk_profiles_avatar_url');
+
+        if (isAvatarCheckErr && localProfile.avatar.startsWith('/avatars/')) {
+          const { avatar: _omittedAvatar, ...restPayload } = profileUpdatePayload;
+          void _omittedAvatar;
+          await updateProfile(localProfile.id, restPayload);
+          toast.error(
+            locale === 'it'
+              ? 'Impostazioni salvate, ma per abilitare i nuovi avatar locali esegui la migrazione SQL 20261126040000.'
+              : 'Settings saved, but run migration 20261126040000 in Supabase SQL Editor to enable local preset avatars.',
+          );
+        } else {
+          throw profileErr;
         }
       }
 
@@ -297,6 +298,16 @@ export default function SettingsPage() {
         if (localSettings.locale && localSettings.locale !== locale) {
           setLocale(localSettings.locale as Locale);
         }
+      }
+
+      if (privacyChanged || discoverableChanged) {
+        void Promise.allSettled([
+          useSocialStore.getState().loadFeed(),
+          useSocialStore.getState().loadLeaderboard(),
+          profileService.searchPlayers('', localProfile.id).then((players) => {
+            useProfileStore.getState().setPlayers(players);
+          }),
+        ]);
       }
 
       // Explicitly sync form drafts with committed store state so sticky save bar never loops
@@ -339,82 +350,29 @@ export default function SettingsPage() {
     setLocalSettings((prev) => ({ ...prev, [key]: value }));
   };
 
-  // ── GDPR Portability Exports ──
+  // ── GDPR Portability Exports (unified builders) ──
   const handleExportSessionsCsv = useCallback(() => {
-    const rows = sessions.map((s) => {
-      const profit = getSessionProfit(s);
-      const roi = s.totalBuyIns > 0 ? ((profit / s.totalBuyIns) * 100).toFixed(2) : '0.00';
-      const abi = s.eventCount > 0 ? (s.totalBuyIns / s.eventCount).toFixed(2) : '0.00';
-      return [
-        s.date,
-        s.platforms.map((p) => platformLabels[p] || p).join(' | '),
-        s.duration,
-        s.eventCount,
-        s.cashesCount,
-        s.totalBuyIns.toFixed(2),
-        s.totalCashes.toFixed(2),
-        profit.toFixed(2),
-        roi,
-        abi,
-        s.notes || '',
-      ];
-    });
-
-    downloadCsv(
-      `grindhub-sessions-${format(new Date(), 'yyyy-MM-dd')}.csv`,
-      [
-        'Date',
-        'Platforms',
-        'Duration_Min',
-        'Events_MTT',
-        'Cashes_ITM',
-        'Total_BuyIns',
-        'Total_Cashes',
-        'Net_Profit',
-        'ROI_Pct',
-        'Session_ABI',
-        'Notes',
-      ],
-      rows
-    );
+    exportSessionsCsv(sessions, locale, localSettings.currency || settings.currency || 'EUR');
     toast.success(t.settings.exportSuccess);
-  }, [sessions, toast, t.settings.exportSuccess]);
+  }, [sessions, locale, localSettings.currency, settings.currency, toast, t.settings.exportSuccess]);
 
   const handleExportBankrollCsv = useCallback(() => {
-    const accountMap = new Map(accounts.map((a) => [a.id, a.name]));
-    const rows = transactions.map((tx) => {
-      const signedAmount =
-        tx.type === 'withdrawal'
-          ? -Math.abs(tx.amount)
-          : tx.type === 'deposit'
-            ? Math.abs(tx.amount)
-            : tx.amount;
-      return [
-        tx.date,
-        accountMap.get(tx.accountId) || tx.accountId,
-        tx.type,
-        signedAmount.toFixed(2),
-        tx.sessionId || '',
-        tx.transferGroupId || '',
-        tx.notes || '',
-      ];
-    });
-
-    downloadCsv(
-      `grindhub-bankroll-ledger-${format(new Date(), 'yyyy-MM-dd')}.csv`,
-      [
-        'Date',
-        'Account',
-        'Transaction_Type',
-        'Amount',
-        'Session_ID',
-        'Paired_Transfer_ID',
-        'Notes',
-      ],
-      rows
+    exportBankrollLedgerCsv(
+      accounts,
+      transactions,
+      locale,
+      localSettings.currency || settings.currency || 'EUR',
     );
     toast.success(t.settings.exportSuccess);
-  }, [accounts, transactions, toast, t.settings.exportSuccess]);
+  }, [
+    accounts,
+    transactions,
+    locale,
+    localSettings.currency,
+    settings.currency,
+    toast,
+    t.settings.exportSuccess,
+  ]);
 
   const handleExportFullJson = useCallback(async () => {
     if (isExportingJson) return;
@@ -939,6 +897,17 @@ export default function SettingsPage() {
                     {isExportingJson ? t.settings.exportingJson : t.settings.exportFullJson}
                   </button>
                 </div>
+
+                <p
+                  style={{
+                    fontSize: '12px',
+                    color: 'var(--text-muted)',
+                    marginTop: '14px',
+                    lineHeight: 1.5,
+                  }}
+                >
+                  {t.settings.exportLegalDisclaimer}
+                </p>
               </div>
             </div>
           )}
@@ -1485,6 +1454,87 @@ export default function SettingsPage() {
                     <span className={styles.slider}></span>
                   </label>
                 </div>
+
+                <div className={styles.divider} />
+
+                <div className={styles.toggleRow}>
+                  <div>
+                    <span className={styles.toggleLabel}>{t.settings.discoverableTitle}</span>
+                    <span className={styles.toggleDesc}>{t.settings.discoverableDesc}</span>
+                  </div>
+                  <label className={styles.switch}>
+                    <input
+                      type="checkbox"
+                      checked={localProfile.isDiscoverable ?? true}
+                      onChange={(e) => {
+                        clearSavedBanner();
+                        setLocalProfile((p) =>
+                          p ? { ...p, isDiscoverable: e.target.checked } : p
+                        );
+                      }}
+                    />
+                    <span className={styles.slider}></span>
+                  </label>
+                </div>
+              </div>
+
+              {/* Blocked Users Management */}
+              <h2 className={styles.sectionTitle} style={{ marginTop: '2rem' }}>
+                {t.settings.blockedUsersTitle}
+              </h2>
+              <div className={styles.card}>
+                {blockedUsers.length === 0 ? (
+                  <p style={{ fontSize: '13px', color: 'var(--text-secondary)' }}>
+                    {t.settings.blockedUsersEmpty}
+                  </p>
+                ) : (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                    {blockedUsers.map((bu) => (
+                      <div key={bu.id} className={styles.toggleRow}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '10px', minWidth: 0 }}>
+                          <Ban size={16} style={{ color: 'var(--accent-red)', flexShrink: 0 }} />
+                          <div style={{ minWidth: 0 }}>
+                            <span className={styles.toggleLabel}>{bu.displayName}</span>
+                            <span className={styles.toggleDesc}>@{bu.username}</span>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            try {
+                              await unblockUser(bu.id);
+                              toast.success(t.social.unblockedToast);
+                              if (profile?.id) {
+                                void loadBlockedUsers(profile.id);
+                              }
+                            } catch (err) {
+                              console.error('Failed to unblock user:', err);
+                              toast.error(t.social.blockErrorToast);
+                            }
+                          }}
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '6px',
+                            padding: '8px 14px',
+                            minHeight: '40px',
+                            borderRadius: 'var(--radius-md)',
+                            fontSize: '12px',
+                            fontWeight: 600,
+                            background: 'var(--bg-glass)',
+                            border: '1px solid var(--border-primary)',
+                            color: 'var(--text-primary)',
+                            cursor: 'pointer',
+                            flexShrink: 0,
+                          }}
+                        >
+                          <ShieldCheck size={14} />
+                          {t.settings.unblockBtn}
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
 
               {/* Legal, Privacy & Cookie Notice */}

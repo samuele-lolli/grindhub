@@ -96,9 +96,9 @@
 
 /* Modal (Portaled) */
 .modalOverlay { position: fixed; inset: 0; background: var(--bg-overlay); backdrop-filter: blur(6px); z-index: var(--z-modal); display: flex; align-items: center; justify-content: center; padding: var(--space-4); animation: fadeIn 0.2s ease; }
-.modal { background: var(--bg-secondary); border: 1px solid var(--border-primary); border-radius: var(--radius-xl); width: 100%; max-width: 480px; max-height: 90vh; display: flex; flex-direction: column; animation: fadeInUp 0.3s ease; box-shadow: var(--shadow-xl); overflow: hidden; }
+.modal { background: var(--bg-secondary); border: 1px solid var(--border-primary); border-radius: var(--radius-xl); width: 100%; max-width: 480px; max-height: 92svh; display: flex; flex-direction: column; animation: fadeInUp 0.3s ease; box-shadow: var(--shadow-xl); overflow: hidden; }
 .modalHeader { display: flex; justify-content: space-between; align-items: center; padding: var(--space-4); border-bottom: 1px solid var(--border-secondary); }
-.closeBtn { background: transparent; border: none; color: var(--text-muted); cursor: pointer; display: flex; padding: 4px; border-radius: 4px; }
+.closeBtn { background: transparent; border: none; color: var(--text-muted); cursor: pointer; display: inline-flex; align-items: center; justify-content: center; min-width: 40px; min-height: 40px; padding: 6px; border-radius: 6px; }
 .closeBtn:hover { color: var(--text-primary); background: var(--bg-tertiary); }
 .form { padding: var(--space-5); display: flex; flex-direction: column; gap: var(--space-4); overflow-y: auto; flex: 1; }
 .formGroup { display: flex; flex-direction: column; gap: var(--space-1); }
@@ -115,7 +115,7 @@
 
 @media (max-width: 1024px), (hover: none) { .deleteAccBtn { opacity: 1; } }
 @media (max-width: 1024px) { .heroGrid, .mainGrid { grid-template-columns: 1fr; } }
-@media (max-width: 768px) { .heroValue { font-size: 2.5rem; } .actionsGrid { grid-template-columns: 1fr 1fr; } .timeFilters { flex-wrap: wrap; max-width: 100%; } }
+@media (max-width: 768px) { .heroValue { font-size: 2.5rem; } .actionsGrid { grid-template-columns: 1fr 1fr; } .timeFilters { flex-wrap: wrap; max-width: 100%; } .form input, .form select, .form textarea, .searchInput, .ledgerSelect { font-size: 16px !important; min-height: 44px; } .cancelBtn, .saveBtn { min-height: 44px; } }
 @media (max-width: 480px) { .actionsGrid, .accountsGrid { grid-template-columns: 1fr; } }
 @keyframes fadeInUp { from { opacity: 0; transform: translateY(15px); } to { opacity: 1; transform: translateY(0); } }
 @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }

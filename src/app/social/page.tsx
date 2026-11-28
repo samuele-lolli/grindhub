@@ -17,6 +17,9 @@ import {
   Flame,
   Lock,
   Check,
+  Flag,
+  Ban,
+  Search,
 } from 'lucide-react';
 import { useSocialStore } from '@/stores/social-store';
 import { useProfileStore } from '@/stores/profile-store';
@@ -46,6 +49,8 @@ import type {
   PostComment,
   Currency,
   GoalType,
+  ReportReason,
+  ReportTargetType,
 } from '@/types';
 import { Avatar } from '@/components/ui/Avatar';
 import { PublicProfileModal } from '@/components/ui/PublicProfileModal';
@@ -104,6 +109,9 @@ export default function SocialPage() {
   const isLoadingMore = useSocialStore((s) => s.isLoadingMore);
   const loadMore = useSocialStore((s) => s.loadMore);
   const follow = useSocialStore((s) => s.followUser);
+  const blockedUsers = useSocialStore((s) => s.blockedUsers);
+  const blockUser = useSocialStore((s) => s.blockUser);
+  const reportContent = useSocialStore((s) => s.reportContent);
 
   const players = useProfileStore((s) => s.players);
   const profile = useProfileStore((s) => s.profile);
@@ -131,11 +139,46 @@ export default function SocialPage() {
   const [commentInputs, setCommentInputs] = useState<Record<string, string>>({});
   const [expandedComments, setExpandedComments] = useState<Record<string, boolean>>({});
 
-  // Public Profile Modal State
+  // Public Profile Modal & Moderation State
   const [selectedProfile, setSelectedProfile] = useState<{
     profile: PlayerProfile;
     stats: Partial<PlayerStats> | null;
   } | null>(null);
+  const [discoverSearch, setDiscoverSearch] = useState('');
+  const [searchedPlayers, setSearchedPlayers] = useState<PlayerProfile[]>([]);
+  const [isSearchingPlayers, setIsSearchingPlayers] = useState(false);
+  const [reportTarget, setReportTarget] = useState<{
+    targetType: ReportTargetType;
+    targetPostId?: string;
+    targetCommentId?: string;
+    targetUserId?: string;
+  } | null>(null);
+  const [reportReason, setReportReason] = useState<ReportReason>('spam');
+  const [reportDetails, setReportDetails] = useState('');
+  const [isSubmittingReport, setIsSubmittingReport] = useState(false);
+
+  const blockedIdSet = useMemo(() => new Set(blockedUsers.map((b) => b.id)), [blockedUsers]);
+
+  useEffect(() => {
+    const trimmed = discoverSearch.trim();
+    if (!trimmed) return;
+    let stale = false;
+    const timer = setTimeout(async () => {
+      setIsSearchingPlayers(true);
+      try {
+        const res = await profileService.searchPlayers(trimmed, profile?.id);
+        if (!stale) setSearchedPlayers(res);
+      } catch (err) {
+        console.error('Failed to search players:', err);
+      } finally {
+        if (!stale) setIsSearchingPlayers(false);
+      }
+    }, 300);
+    return () => {
+      stale = true;
+      clearTimeout(timer);
+    };
+  }, [discoverSearch, profile?.id]);
 
   // Silent stale-while-revalidate leaderboard refresh on mount (reflects privacy/session edits)
   useEffect(() => {
@@ -247,12 +290,17 @@ export default function SocialPage() {
     [getPostAuthor, currency, toast, t.social]
   );
 
-  // Suggested players
+  // Suggested or searched players
   const suggestedPlayers = useMemo(() => {
-    return players
-      .filter((p) => !following.includes(p.id) && p.id !== profile?.id && !p.isCurrentUser)
-      .slice(0, 5);
-  }, [players, following, profile?.id]);
+    const source = discoverSearch.trim() ? searchedPlayers : players;
+    return source
+      .filter((p) => {
+        if (p.id === profile?.id || p.isCurrentUser || blockedIdSet.has(p.id)) return false;
+        if (!discoverSearch.trim() && following.includes(p.id)) return false;
+        return true;
+      })
+      .slice(0, discoverSearch.trim() ? 10 : 5);
+  }, [discoverSearch, searchedPlayers, players, following, profile?.id, blockedIdSet]);
 
   // Modal Escape key & scroll lock
   useEffect(() => {
@@ -408,8 +456,13 @@ export default function SocialPage() {
         toast.info(t.social.demoBlockedPost);
         return;
       }
-      const text = commentInputs[postId]?.trim();
+      const rawText = commentInputs[postId] || '';
+      const text = rawText.trim();
       if (!text || submittingCommentPostId === postId) return;
+      if (text.length > MAX_POST_LENGTH) {
+        toast.error(t.social.commentTooLongErr);
+        return;
+      }
 
       setSubmittingCommentPostId(postId);
       try {
@@ -790,11 +843,17 @@ export default function SocialPage() {
             ) : posts.length === 0 ? (
               <div className={styles.empty}>
                 <div className={styles.emptyIcon}>♠</div>
-                <p className={styles.emptyTitle}>{t.social.noPostsYet}</p>
-                <p className={styles.emptySubtitle}>{t.social.followPlayers}</p>
+                <p className={styles.emptyTitle}>
+                  {feedMode === 'following' ? t.social.followingEmptyTitle : t.social.noPostsYet}
+                </p>
+                <p className={styles.emptySubtitle}>
+                  {feedMode === 'following' ? t.social.followingEmptyDesc : t.social.followPlayers}
+                </p>
               </div>
             ) : (
-              posts.map((post, i) => {
+              posts
+                .filter((post) => !blockedIdSet.has(post.authorId))
+                .map((post, i) => {
                 const author = getPostAuthor(post);
                 const isLiked =
                   post.viewerHasKudoed || post.kudos.includes(profile?.id || '');
@@ -802,7 +861,10 @@ export default function SocialPage() {
                 const commentsCount = post.commentsCount ?? post.comments.length;
                 const isCommentsOpen = expandedComments[post.id] ?? false;
                 const isAuthor = post.authorId === profile?.id;
-                const hasMonetaryProfit = hasSessionProfit(post.sessionData);
+                const canShowOwnProfit = !isAuthor || Boolean(profile?.privacy?.showProfit);
+                const canShowOwnVolume = !isAuthor || Boolean(profile?.privacy?.showVolume ?? true);
+                const canShowOwnITM = !isAuthor || Boolean(profile?.privacy?.showITM ?? true);
+                const hasMonetaryProfit = canShowOwnProfit && hasSessionProfit(post.sessionData);
                 const sessionProfit = hasMonetaryProfit
                   ? getSessionProfit(post.sessionData!)
                   : 0;
@@ -842,7 +904,7 @@ export default function SocialPage() {
                           {formatRelativeTime(post.createdAt, locale)}
                         </span>
                       </div>
-                      {isAuthor && (
+                      {isAuthor ? (
                         <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: '4px' }}>
                           {confirmDeletePostId === post.id ? (
                             <>
@@ -878,6 +940,43 @@ export default function SocialPage() {
                               <Trash2 size={14} />
                             </button>
                           )}
+                        </div>
+                      ) : (
+                        <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: '4px' }}>
+                          <button
+                            type="button"
+                            className={styles.actionBtn}
+                            onClick={() => {
+                              setReportReason('spam');
+                              setReportDetails('');
+                              setReportTarget({
+                                targetType: 'post',
+                                targetPostId: post.id,
+                                targetUserId: post.authorId,
+                              });
+                            }}
+                            title={t.social.reportBtn}
+                            aria-label={t.social.reportBtn}
+                          >
+                            <Flag size={13} />
+                          </button>
+                          <button
+                            type="button"
+                            className={styles.actionBtn}
+                            onClick={async () => {
+                              if (!window.confirm(t.social.confirmBlockUser)) return;
+                              try {
+                                await blockUser(post.authorId);
+                                toast.success(t.social.blockedToast);
+                              } catch {
+                                toast.error(t.social.blockErrorToast);
+                              }
+                            }}
+                            title={t.social.blockBtn}
+                            aria-label={t.social.blockBtn}
+                          >
+                            <Ban size={13} />
+                          </button>
                         </div>
                       )}
                     </div>
@@ -928,15 +1027,27 @@ export default function SocialPage() {
                             <span className={styles.embedMetricLabel}>
                               {t.social.eventsPlayed}
                             </span>
-                            <span className={styles.embedMetricValue}>
-                              {post.sessionData.eventCount || 0}
-                            </span>
+                            {canShowOwnVolume ? (
+                              <span className={styles.embedMetricValue}>
+                                {post.sessionData.eventCount || 0}
+                              </span>
+                            ) : (
+                              <span className={styles.privateProfitBadge}>
+                                <Lock size={13} />
+                              </span>
+                            )}
                           </div>
                           <div className={styles.embedMetric}>
                             <span className={styles.embedMetricLabel}>{t.social.itmCashes}</span>
-                            <span className={styles.embedMetricValue}>
-                              {post.sessionData.cashesCount || 0}
-                            </span>
+                            {canShowOwnITM ? (
+                              <span className={styles.embedMetricValue}>
+                                {post.sessionData.cashesCount || 0}
+                              </span>
+                            ) : (
+                              <span className={styles.privateProfitBadge}>
+                                <Lock size={13} />
+                              </span>
+                            )}
                           </div>
                         </div>
                         {post.sessionData.platforms && post.sessionData.platforms.length > 0 && (
@@ -1023,6 +1134,7 @@ export default function SocialPage() {
                           isLiked ? styles.actionBtnKudosActive : ''
                         }`}
                         onClick={() => handleToggleLike(post.id)}
+                        aria-label={formatMessage('social.likeAria', { count: kudosCount })}
                       >
                         <Heart
                           size={16}
@@ -1042,6 +1154,7 @@ export default function SocialPage() {
                           isCommentsOpen ? styles.actionBtnActive : ''
                         }`}
                         onClick={() => toggleComments(post.id)}
+                        aria-label={formatMessage('social.commentAria', { count: commentsCount })}
                       >
                         <MessageCircle size={16} className={styles.actionIcon} />
                         {commentsCount > 0 && (
@@ -1087,7 +1200,9 @@ export default function SocialPage() {
                         )}
                         {post.comments.length > 0 && (
                           <div className={styles.commentsList}>
-                            {post.comments.map((c) => {
+                            {post.comments
+                              .filter((c) => !blockedIdSet.has(c.authorId))
+                              .map((c) => {
                               const cAuthor = getCommentAuthor(c);
                               const isCommentAuthor = c.authorId === profile?.id;
                               return (
@@ -1125,7 +1240,7 @@ export default function SocialPage() {
                                       {formatRelativeTime(c.createdAt, locale)}
                                     </span>
                                   </div>
-                                  {(isCommentAuthor || isAuthor) && (
+                                  {(isCommentAuthor || isAuthor) ? (
                                     <div style={{ marginLeft: 'auto', display: 'flex', gap: '2px' }}>
                                       {confirmDeleteCommentId === c.id ? (
                                         <>
@@ -1162,6 +1277,25 @@ export default function SocialPage() {
                                         </button>
                                       )}
                                     </div>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      className={styles.deleteCommentBtn}
+                                      style={{ marginLeft: 'auto' }}
+                                      onClick={() => {
+                                        setReportReason('spam');
+                                        setReportDetails('');
+                                        setReportTarget({
+                                          targetType: 'comment',
+                                          targetCommentId: c.id,
+                                          targetUserId: c.authorId,
+                                        });
+                                      }}
+                                      title={t.social.reportBtn}
+                                      aria-label={t.social.reportBtn}
+                                    >
+                                      <Flag size={11} />
+                                    </button>
                                   )}
                                 </div>
                               );
@@ -1361,40 +1495,65 @@ export default function SocialPage() {
               <Users size={16} className="text-purple" />
               {t.social.suggestedPlayers}
             </h3>
-            {suggestedPlayers.length === 0 ? (
+            <div style={{ position: 'relative', marginBottom: '12px' }}>
+              <Search
+                size={14}
+                style={{
+                  position: 'absolute',
+                  left: '10px',
+                  top: '50%',
+                  transform: 'translateY(-50%)',
+                  color: 'var(--text-muted)',
+                  pointerEvents: 'none',
+                }}
+              />
+              <input
+                type="text"
+                value={discoverSearch}
+                onChange={(e) => setDiscoverSearch(e.target.value)}
+                placeholder={t.social.discoverSearchPlaceholder}
+                style={{ paddingLeft: '32px' }}
+              />
+            </div>
+            {isSearchingPlayers ? (
+              <div className={styles.sidebarEmpty}>{t.common.loading}</div>
+            ) : suggestedPlayers.length === 0 ? (
               <div className={styles.sidebarEmpty}>{t.social.noNewPlayers}</div>
             ) : (
               <div className={styles.suggestedList}>
-                {suggestedPlayers.map((p) => (
-                  <div key={p.id} className={styles.suggestedItem}>
-                    <button
-                      type="button"
-                      className={styles.authorAvatarWrap}
-                      onClick={() => handleViewProfile(p.id)}
-                      aria-label={p.displayName}
-                    >
-                      <Avatar name={p.displayName} src={p.avatar} size="md" />
-                    </button>
-                    <div className={styles.suggestedInfo}>
+                {suggestedPlayers.map((p) => {
+                  const isFollowed = following.includes(p.id);
+                  return (
+                    <div key={p.id} className={styles.suggestedItem}>
                       <button
                         type="button"
-                        className={styles.suggestedName}
+                        className={styles.authorAvatarWrap}
                         onClick={() => handleViewProfile(p.id)}
+                        aria-label={p.displayName}
                       >
-                        {p.displayName}
+                        <Avatar name={p.displayName} src={p.avatar} size="md" />
                       </button>
-                      <span className={styles.suggestedUsername}>@{p.username}</span>
+                      <div className={styles.suggestedInfo}>
+                        <button
+                          type="button"
+                          className={styles.suggestedName}
+                          onClick={() => handleViewProfile(p.id)}
+                        >
+                          {p.displayName}
+                        </button>
+                        <span className={styles.suggestedUsername}>@{p.username}</span>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={pendingFollowId === p.id || isFollowed}
+                        className={styles.followBtn}
+                        onClick={() => handleFollowUser(p.id)}
+                      >
+                        {isFollowed ? t.profile.following : t.profile.follow}
+                      </button>
                     </div>
-                    <button
-                      type="button"
-                      disabled={pendingFollowId === p.id}
-                      className={styles.followBtn}
-                      onClick={() => handleFollowUser(p.id)}
-                    >
-                      {t.profile.follow}
-                    </button>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>
@@ -1408,6 +1567,147 @@ export default function SocialPage() {
           selectedProfile={selectedProfile}
           onClose={() => setSelectedProfile(null)}
         />
+      )}
+
+      {reportTarget && typeof document !== 'undefined' && createPortal(
+        <div
+          onClick={() => !isSubmittingReport && setReportTarget(null)}
+          role="dialog"
+          aria-modal="true"
+          aria-label={t.social.reportModalTitle}
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 'var(--z-modal)',
+            background: 'rgba(5, 8, 17, 0.8)',
+            backdropFilter: 'blur(8px)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '16px',
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              width: '100%',
+              maxWidth: '420px',
+              background: 'var(--bg-secondary)',
+              border: '1px solid var(--border-primary)',
+              borderRadius: 'var(--radius-lg)',
+              padding: '20px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '12px',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+              <h3 style={{ margin: 0, fontSize: '16px', fontWeight: 700, color: 'var(--text-primary)' }}>
+                {t.social.reportModalTitle}
+              </h3>
+              <button
+                type="button"
+                disabled={isSubmittingReport}
+                aria-label={t.common.closeModal}
+                onClick={() => setReportTarget(null)}
+                style={{
+                  minWidth: '40px',
+                  minHeight: '40px',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  background: 'transparent',
+                  border: 'none',
+                  color: 'var(--text-muted)',
+                  cursor: 'pointer',
+                }}
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <label style={{ fontSize: '13px', fontWeight: 600, color: 'var(--text-secondary)' }}>
+              {t.social.reportReasonLabel}
+            </label>
+            <select
+              value={reportReason}
+              disabled={isSubmittingReport}
+              onChange={(e) => setReportReason(e.target.value as ReportReason)}
+            >
+              {(Object.keys(t.social.reportReasons) as ReportReason[]).map((r) => (
+                <option key={r} value={r}>
+                  {t.social.reportReasons[r]}
+                </option>
+              ))}
+            </select>
+
+            <label style={{ fontSize: '13px', fontWeight: 600, color: 'var(--text-secondary)' }}>
+              {t.social.reportDetailsLabel}
+            </label>
+            <textarea
+              maxLength={500}
+              rows={3}
+              disabled={isSubmittingReport}
+              value={reportDetails}
+              onChange={(e) => setReportDetails(e.target.value)}
+              placeholder={t.social.reportDetailsPlaceholder}
+            />
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '4px' }}>
+              <button
+                type="button"
+                disabled={isSubmittingReport}
+                onClick={() => setReportTarget(null)}
+                style={{
+                  padding: '8px 14px',
+                  minHeight: '40px',
+                  borderRadius: 'var(--radius-md)',
+                  background: 'var(--bg-glass)',
+                  border: '1px solid var(--border-primary)',
+                  color: 'var(--text-secondary)',
+                  cursor: 'pointer',
+                }}
+              >
+                {t.common.cancel}
+              </button>
+              <button
+                type="button"
+                disabled={isSubmittingReport}
+                onClick={async () => {
+                  if (!reportTarget) return;
+                  setIsSubmittingReport(true);
+                  try {
+                    await reportContent({
+                      ...reportTarget,
+                      reason: reportReason,
+                      details: reportDetails,
+                    });
+                    toast.success(t.social.reportSuccessToast);
+                    setReportTarget(null);
+                    setReportDetails('');
+                  } catch {
+                    toast.error(t.social.reportErrorToast);
+                  } finally {
+                    setIsSubmittingReport(false);
+                  }
+                }}
+                style={{
+                  padding: '8px 16px',
+                  minHeight: '40px',
+                  borderRadius: 'var(--radius-md)',
+                  fontWeight: 600,
+                  background: 'var(--accent-blue)',
+                  border: 'none',
+                  color: '#fff',
+                  cursor: 'pointer',
+                }}
+              >
+                {t.social.submitReportBtn}
+              </button>
+            </div>
+          </div>
+        </div>,
+        document.body,
       )}
     </div>
   );

@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" role="img" aria-label="EV">
+  <defs><linearGradient id="g_diamondcyansvg" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#06b6d4"/><stop offset="100%" stop-color="#082f49"/></linearGradient></defs>
+  <rect width="120" height="120" rx="28" fill="#082f49"/>
+  <circle cx="60" cy="60" r="48" fill="url(#g_diamondcyansvg)" fill-opacity="0.35" stroke="#67e8f9" stroke-width="2.5" stroke-opacity="0.7"/>
+  <text x="60" y="67" text-anchor="middle" font-family="system-ui,-apple-system,sans-serif" font-size="44" font-weight="800" fill="#67e8f9">♦</text>
+  <text x="60" y="100" text-anchor="middle" font-family="ui-monospace,monospace" font-size="13" font-weight="700" fill="#e2e8f0" fill-opacity="0.88">EV</text>
+</svg>

@@ -139,7 +139,7 @@ NEXT_PUBLIC_SITE_URL=http://localhost:3000
 
 ### 3. Initialize Supabase Database & Auth
 
-1. Run [`supabase_schema.sql`](supabase_schema.sql) on a fresh Supabase project (or apply [`supabase/migrations/20261120_preprod_hardening.sql`](supabase/migrations/20261120_preprod_hardening.sql) to upgrade an existing instance) to configure all 10 tables, RLS policies, triggers, indexes, and RPC functions.
+1. Run [`supabase_schema.sql`](supabase_schema.sql) on a fresh Supabase project (or apply the versioned migrations in `supabase/migrations/` in order through [`20261126040000_audit_360_remediation.sql`](supabase/migrations/20261126040000_audit_360_remediation.sql)) to configure all tables, RLS policies, triggers, indexes, and RPC functions.
 2. Enable **Google OAuth** in **Supabase Dashboard -> Authentication -> Providers -> Google** and whitelist your callback redirect URL (e.g. `http://localhost:3000/auth/callback` and `https://your-domain/auth/callback`).
 
 ### 4. Available Scripts
@@ -148,6 +148,7 @@ NEXT_PUBLIC_SITE_URL=http://localhost:3000
 npm run dev         # Start local Next.js development server
 npm run typecheck   # Run TypeScript compiler verification (tsc --noEmit)
 npm run lint        # Run ESLint checks
+npm run test        # Run automated unit tests (Node built-in test runner)
 npm run build       # Build production bundle
 npm start           # Start production server
 ```

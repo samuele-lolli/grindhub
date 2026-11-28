@@ -2,7 +2,9 @@
 
 import React, { useSyncExternalStore } from 'react';
 import Link from 'next/link';
+import { usePathname } from 'next/navigation';
 import { useI18n } from '@/i18n';
+import { useProfileStore } from '@/stores/profile-store';
 import styles from './CookieBanner.module.css';
 
 const COOKIE_STORAGE_KEY = 'grindhub-cookie-consent';
@@ -34,7 +36,18 @@ function getServerSnapshot() {
 
 export function CookieBanner() {
   const { t } = useI18n();
+  const pathname = usePathname();
+  const profile = useProfileStore((s) => s.profile);
   const isVisible = useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
+
+  const isPublicOrLegalRoute =
+    pathname === '/login' ||
+    pathname.startsWith('/login/') ||
+    pathname === '/privacy' ||
+    pathname.startsWith('/privacy/') ||
+    pathname === '/terms' ||
+    pathname.startsWith('/terms/');
+  const hasMobileNav = Boolean(profile) && !isPublicOrLegalRoute;
 
   const handleAccept = () => {
     localStorage.setItem(COOKIE_STORAGE_KEY, 'accepted');
@@ -44,7 +57,11 @@ export function CookieBanner() {
   if (!isVisible) return null;
 
   return (
-    <div className={styles.banner} role="region" aria-label={t.cookies.title}>
+    <div
+      className={`${styles.banner} ${hasMobileNav ? styles.withMobileNav : ''}`}
+      role="region"
+      aria-label={t.cookies.title}
+    >
       <div className={styles.content}>
         <h3 className={styles.title}>{t.cookies.title}</h3>
         <p className={styles.text}>

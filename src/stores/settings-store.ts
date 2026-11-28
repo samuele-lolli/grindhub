@@ -6,6 +6,7 @@ import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import type { AppSettings } from '@/types';
 import { profileService } from '@/lib/services/profile-service';
+import { emitCrossTabSync } from '@/lib/cross-tab-sync';
 import { useProfileStore } from './profile-store';
 
 export const SETTINGS_STORAGE_KEY = 'grindhub-settings';
@@ -68,6 +69,7 @@ export const useSettingsStore = create<SettingsStore>()(
                   preferences: nextSettings,
                 });
               }
+              emitCrossTabSync(targetUserId, ['settings', 'profile']);
             })
             .catch((err) => console.error('Failed to sync preferences to profile:', err));
         }
@@ -120,3 +122,11 @@ export const useSettingsStore = create<SettingsStore>()(
     },
   ),
 );
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', (event: StorageEvent) => {
+    if (event.key === SETTINGS_STORAGE_KEY && event.newValue) {
+      void useSettingsStore.persist.rehydrate();
+    }
+  });
+}

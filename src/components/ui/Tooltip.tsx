@@ -14,6 +14,7 @@ export function Tooltip({ content, position = 'top', iconSize = 14 }: TooltipPro
   const [isVisible, setIsVisible] = useState(false);
   const [resolvedPos, setResolvedPos] = useState<'top' | 'bottom' | 'left' | 'right'>(position);
   const tooltipRef = useRef<HTMLDivElement>(null);
+  const pointerTypeRef = useRef<string>('mouse');
   const tooltipId = useId();
 
   const updateSafePosition = useCallback(() => {
@@ -80,8 +81,18 @@ export function Tooltip({ content, position = 'top', iconSize = 14 }: TooltipPro
         className={styles.triggerBtn}
         aria-label={content}
         aria-describedby={isVisible ? tooltipId : undefined}
-        onFocus={showTooltip}
-        onBlur={() => setIsVisible(false)}
+        onPointerDown={(e) => {
+          pointerTypeRef.current = e.pointerType || 'mouse';
+        }}
+        onFocus={() => {
+          if (pointerTypeRef.current !== 'touch') {
+            showTooltip();
+          }
+        }}
+        onBlur={() => {
+          pointerTypeRef.current = 'mouse';
+          setIsVisible(false);
+        }}
         onClick={(e) => {
           e.stopPropagation();
           if (isVisible) {
@@ -89,6 +100,7 @@ export function Tooltip({ content, position = 'top', iconSize = 14 }: TooltipPro
           } else {
             showTooltip();
           }
+          pointerTypeRef.current = 'mouse';
         }}
       >
         <Info size={iconSize} className={styles.icon} />

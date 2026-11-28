@@ -2,41 +2,31 @@ import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import { createServerClient } from '@supabase/ssr';
 import { cookies } from 'next/headers';
+import { checkRateLimit, getClientRateLimitKey } from '@/lib/rate-limit';
+import { isAllowedOrigin } from '@/lib/request-security';
 
-function jsonNoStore(body: Record<string, unknown>, status = 200) {
+function jsonNoStore(
+  body: Record<string, unknown>,
+  status = 200,
+  extraHeaders?: Record<string, string>,
+) {
   return NextResponse.json(body, {
     status,
-    headers: { 'Cache-Control': 'no-store' },
+    headers: { 'Cache-Control': 'no-store', ...(extraHeaders || {}) },
   });
-}
-
-function isAllowedOrigin(request: Request): boolean {
-  const originHeader = request.headers.get('origin');
-  const secFetchSite = request.headers.get('sec-fetch-site');
-
-  if (secFetchSite && secFetchSite !== 'same-origin' && secFetchSite !== 'none') {
-    return false;
-  }
-
-  if (!originHeader) {
-    return false;
-  }
-
-  const allowedOrigins = new Set<string>([new URL(request.url).origin]);
-  const configuredSiteUrl = process.env.NEXT_PUBLIC_SITE_URL;
-  if (configuredSiteUrl) {
-    try {
-      allowedOrigins.add(new URL(configuredSiteUrl).origin);
-    } catch {
-      // Ignore malformed env var
-    }
-  }
-
-  return allowedOrigins.has(originHeader);
 }
 
 export async function DELETE(request: Request) {
   try {
+    const rate = checkRateLimit(getClientRateLimitKey(request, 'delete-user'), 10, 60_000);
+    if (!rate.allowed) {
+      return jsonNoStore(
+        { error: 'Too many requests' },
+        429,
+        { 'Retry-After': String(rate.retryAfterSec) },
+      );
+    }
+
     const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
     const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
     const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
@@ -87,6 +77,15 @@ export async function DELETE(request: Request) {
         cookies: {
           getAll() {
             return cookieStore.getAll();
+          },
+          setAll(cookiesToSet) {
+            try {
+              cookiesToSet.forEach(({ name, value, options }) => {
+                cookieStore.set(name, value, options);
+              });
+            } catch {
+              // Ignore read-only cookie contexts in route handlers
+            }
           },
         },
       });

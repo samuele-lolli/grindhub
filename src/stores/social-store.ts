@@ -1,6 +1,13 @@
 import { create } from 'zustand';
-import type { SocialPost, CommunityLeaderboardEntry } from '@/types';
+import type {
+  SocialPost,
+  CommunityLeaderboardEntry,
+  BlockedUserEntry,
+  ReportTargetType,
+  ReportReason,
+} from '@/types';
 import { socialService, type CreatePostInput } from '@/lib/services/social-service';
+import { emitCrossTabSync } from '@/lib/cross-tab-sync';
 import { useProfileStore } from './profile-store';
 
 export type SocialFeedMode = 'global' | 'following';
@@ -10,6 +17,7 @@ interface SocialState {
   feedMode: SocialFeedMode;
   following: string[];
   followersCount: number;
+  blockedUsers: BlockedUserEntry[];
   hasMore: boolean;
   isLoadingFeed: boolean;
   isLoadingMore: boolean;
@@ -29,7 +37,19 @@ interface SocialActions {
 
   followUser: (followingId: string) => Promise<void>;
   unfollowUser: (followingId: string) => Promise<void>;
-  isFollowing: (userId: string) => boolean;
+  loadFollows: (userId: string) => Promise<void>;
+
+  loadBlockedUsers: (userId: string) => Promise<void>;
+  blockUser: (blockedId: string) => Promise<void>;
+  unblockUser: (blockedId: string) => Promise<void>;
+  reportContent: (params: {
+    targetType: ReportTargetType;
+    targetPostId?: string;
+    targetCommentId?: string;
+    targetUserId?: string;
+    reason: ReportReason;
+    details?: string;
+  }) => Promise<void>;
 
   setPosts: (posts: SocialPost[], hasMore?: boolean) => void;
   setFollowing: (userIds: string[]) => void;
@@ -50,6 +70,7 @@ export const useSocialStore = create<SocialStore>()((set, get) => ({
   feedMode: 'global',
   following: [],
   followersCount: 0,
+  blockedUsers: [],
   hasMore: true,
   isLoadingFeed: false,
   isLoadingMore: false,
@@ -135,6 +156,7 @@ export const useSocialStore = create<SocialStore>()((set, get) => ({
       set((state) => ({
         feed: [newPost, ...state.feed],
       }));
+      emitCrossTabSync(userId, ['social']);
       return newPost;
     } catch (error) {
       console.error('Failed to add post:', error);
@@ -170,6 +192,7 @@ export const useSocialStore = create<SocialStore>()((set, get) => ({
 
     try {
       await socialService.toggleKudos(userId, postId, !hasLiked);
+      emitCrossTabSync(userId, ['social']);
     } catch (error) {
       console.error('Failed to toggle like:', error);
       // Rollback optimistic update cleanly without duplicates
@@ -211,6 +234,7 @@ export const useSocialStore = create<SocialStore>()((set, get) => ({
           };
         }),
       }));
+      emitCrossTabSync(userId, ['social']);
     } catch (error) {
       console.error('Failed to add comment:', error);
       throw error;
@@ -246,6 +270,7 @@ export const useSocialStore = create<SocialStore>()((set, get) => ({
       await socialService.deletePost(postId);
       if (userId && useProfileStore.getState().profile?.id !== userId) return;
       set((state) => ({ feed: state.feed.filter((p) => p.id !== postId) }));
+      emitCrossTabSync(userId, ['social']);
     } catch (error) {
       console.error('Failed to delete post:', error);
       throw error;
@@ -267,6 +292,7 @@ export const useSocialStore = create<SocialStore>()((set, get) => ({
           };
         }),
       }));
+      emitCrossTabSync(userId, ['social']);
     } catch (error) {
       console.error('Failed to delete comment:', error);
       throw error;
@@ -283,6 +309,7 @@ export const useSocialStore = create<SocialStore>()((set, get) => ({
 
     try {
       await socialService.followUser(followerId, followingId);
+      emitCrossTabSync(followerId, ['social']);
       if (
         get().feedMode === 'following' &&
         useProfileStore.getState().profile?.id === followerId
@@ -320,6 +347,7 @@ export const useSocialStore = create<SocialStore>()((set, get) => ({
 
     try {
       await socialService.unfollowUser(followerId, followingId);
+      emitCrossTabSync(followerId, ['social']);
     } catch (error) {
       console.error('Failed to unfollow user:', error);
       set((state) => {
@@ -343,7 +371,81 @@ export const useSocialStore = create<SocialStore>()((set, get) => ({
     }
   },
 
-  isFollowing: (userId) => get().following.includes(userId),
+  loadFollows: async (userId) => {
+    try {
+      const [followingIds, followersCount] = await Promise.all([
+        socialService.fetchFollowing(userId),
+        socialService.fetchFollowersCount(userId),
+      ]);
+      if (useProfileStore.getState().profile?.id !== userId) return;
+      set({ following: followingIds, followersCount });
+    } catch (error) {
+      console.error('Failed to reload follows:', error);
+    }
+  },
+
+  loadBlockedUsers: async (userId) => {
+    try {
+      const blockedUsers = await socialService.fetchBlockedUsers(userId);
+      if (useProfileStore.getState().profile?.id !== userId) return;
+      set({ blockedUsers });
+    } catch (error) {
+      console.error('Failed to load blocked users:', error);
+    }
+  },
+
+  blockUser: async (blockedId) => {
+    const blockerId = useProfileStore.getState().profile?.id;
+    if (!blockerId || blockerId === blockedId) return;
+
+    await socialService.blockUser(blockerId, blockedId);
+    if (useProfileStore.getState().profile?.id !== blockerId) return;
+
+    set((state) => ({
+      following: state.following.filter((id) => id !== blockedId),
+      feed: state.feed
+        .filter((p) => p.authorId !== blockedId)
+        .map((p) => {
+          const remainingComments = p.comments.filter((c) => c.authorId !== blockedId);
+          return remainingComments.length === p.comments.length
+            ? p
+            : {
+                ...p,
+                comments: remainingComments,
+                commentsCount: Math.max(remainingComments.length, p.commentsCount - (p.comments.length - remainingComments.length)),
+              };
+        }),
+    }));
+
+    void Promise.allSettled([
+      get().loadBlockedUsers(blockerId),
+      get().loadLeaderboard(),
+    ]);
+    emitCrossTabSync(blockerId, ['social']);
+  },
+
+  unblockUser: async (blockedId) => {
+    const blockerId = useProfileStore.getState().profile?.id;
+    if (!blockerId) return;
+
+    await socialService.unblockUser(blockerId, blockedId);
+    if (useProfileStore.getState().profile?.id !== blockerId) return;
+
+    set((state) => ({
+      blockedUsers: state.blockedUsers.filter((b) => b.id !== blockedId),
+    }));
+    void Promise.allSettled([get().loadFeed(), get().loadLeaderboard()]);
+    emitCrossTabSync(blockerId, ['social']);
+  },
+
+  reportContent: async (params) => {
+    const reporterId = useProfileStore.getState().profile?.id;
+    if (!reporterId) throw new Error('User not authenticated');
+    await socialService.submitReport({
+      reporterId,
+      ...params,
+    });
+  },
 
   setPosts: (posts, hasMore) =>
     set({ feed: posts, hasMore: hasMore !== undefined ? hasMore : posts.length >= 20 }),
@@ -372,6 +474,7 @@ export const useSocialStore = create<SocialStore>()((set, get) => ({
       feedMode: 'global',
       following: [],
       followersCount: 0,
+      blockedUsers: [],
       hasMore: true,
       isLoadingFeed: false,
       isLoadingMore: false,

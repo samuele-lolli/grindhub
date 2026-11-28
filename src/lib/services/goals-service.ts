@@ -20,6 +20,9 @@ export const goalsService = {
       current_value: number | string;
       deadline: string | null;
       status: string;
+      start_date?: string | null;
+      exclude_deposits?: boolean | null;
+      baseline_value?: number | string | null;
       created_at: string;
       completed_at: string | null;
     }[] = [];
@@ -51,6 +54,9 @@ export const goalsService = {
       currentValue: Number(d.current_value),
       deadline: d.deadline || '',
       status: d.status as GoalStatus,
+      startDate: d.start_date || d.created_at,
+      excludeDeposits: d.exclude_deposits ?? true,
+      baselineValue: Number(d.baseline_value ?? 0),
       createdAt: d.created_at,
       completedAt: d.completed_at ?? null,
     }));
@@ -75,6 +81,9 @@ export const goalsService = {
         current_value: goal.currentValue,
         deadline: goal.deadline || null,
         status: goal.status,
+        start_date: goal.startDate || new Date().toISOString(),
+        exclude_deposits: goal.excludeDeposits ?? true,
+        baseline_value: goal.baselineValue ?? 0,
       })
       .select()
       .single();
@@ -90,6 +99,9 @@ export const goalsService = {
       currentValue: Number(data.current_value),
       deadline: data.deadline || '',
       status: data.status as GoalStatus,
+      startDate: data.start_date || data.created_at,
+      excludeDeposits: data.exclude_deposits ?? true,
+      baselineValue: Number(data.baseline_value ?? 0),
       createdAt: data.created_at,
       completedAt: data.completed_at ?? null,
     };
@@ -99,7 +111,7 @@ export const goalsService = {
    * Updates an existing goal. Supports explicitly clearing `completed_at` via `completedAt: null`.
    */
   async updateGoal(id: string, updates: Partial<Goal>): Promise<void> {
-    const dbUpdates: Record<string, string | number | null> = {};
+    const dbUpdates: Record<string, string | number | boolean | null> = {};
     if (updates.title !== undefined) dbUpdates.title = updates.title;
     if (updates.description !== undefined) dbUpdates.description = updates.description;
     if (updates.type !== undefined) dbUpdates.type = updates.type;
@@ -107,6 +119,9 @@ export const goalsService = {
     if (updates.currentValue !== undefined) dbUpdates.current_value = updates.currentValue;
     if (updates.deadline !== undefined) dbUpdates.deadline = updates.deadline || null;
     if (updates.status !== undefined) dbUpdates.status = updates.status;
+    if (updates.startDate !== undefined) dbUpdates.start_date = updates.startDate || null;
+    if (updates.excludeDeposits !== undefined) dbUpdates.exclude_deposits = updates.excludeDeposits;
+    if (updates.baselineValue !== undefined) dbUpdates.baseline_value = updates.baselineValue;
     if ('completedAt' in updates) {
       dbUpdates.completed_at = updates.completedAt ? updates.completedAt : null;
     }

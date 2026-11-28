@@ -109,8 +109,25 @@ input:focus-visible + .slider { outline: 2px solid var(--accent-blue); outline-o
 @media (max-width: 768px) {
   .layout { flex-direction: column; }
   .navSidebar { width: 100%; flex-direction: row; overflow-x: auto; padding-bottom: var(--space-2); }
-  .navBtn { flex-shrink: 0; }
+  .navBtn { flex-shrink: 0; min-height: 44px; }
   .formRow { grid-template-columns: 1fr; }
+  .toggleRow { flex-wrap: wrap; align-items: flex-start; gap: var(--space-3); }
+  .card input[type='text'],
+  .card input[type='number'],
+  .card select,
+  .card textarea {
+    font-size: 16px;
+    min-height: 44px;
+  }
+  .stickySaveBar {
+    top: auto;
+    bottom: calc(64px + env(safe-area-inset-bottom, 0px));
+    padding: var(--space-3) var(--space-4);
+    flex-direction: column;
+    align-items: stretch;
+    border-top: 1px solid var(--border-primary);
+    border-bottom: none;
+  }
 }
 
 @keyframes fadeInUp { from { opacity: 0; transform: translateY(15px); } to { opacity: 1; transform: translateY(0); } }

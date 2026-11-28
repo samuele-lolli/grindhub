@@ -877,6 +877,22 @@
     max-height: calc(100svh - var(--space-4));
     border-radius: var(--radius-lg);
   }
+
+  .searchInput,
+  .filterSelect,
+  .dateFilterInput,
+  .formGrid input,
+  .formGrid select,
+  .formGrid textarea {
+    font-size: 16px;
+    min-height: 44px;
+  }
+
+  .cancelBtn,
+  .saveBtn,
+  .addBtn {
+    min-height: 44px;
+  }
 }
 
 @media (max-width: 480px) {

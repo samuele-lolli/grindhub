@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { ArrowLeft, Globe } from 'lucide-react';
 import { useI18n } from '@/i18n';
 import { useSettingsStore } from '@/stores/settings-store';
+import { LEGAL_CONFIG, hasConfiguredControllerIdentity } from '@/lib/legal-config';
 import styles from '../legal.module.css';
 
 /**
@@ -17,6 +18,7 @@ export default function PrivacyPolicyPage() {
   const { locale, setLocale } = useI18n();
   const setLocalSettingsOnly = useSettingsStore((s) => s.setLocalSettingsOnly);
   const isIt = locale === 'it';
+  const hasIdentity = hasConfiguredControllerIdentity();
 
   const toggleLocale = () => {
     const next = isIt ? 'en' : 'it';
@@ -54,16 +56,48 @@ export default function PrivacyPolicyPage() {
               Benvenuto su <strong>GrindHub</strong>. La tutela dei tuoi dati personali è integrata a livello architetturale nella piattaforma. La presente Informativa sulla Privacy è redatta ai sensi degli artt. 13 e 14 del Regolamento (UE) 2016/679 (<strong>GDPR</strong>), della Direttiva 2002/58/CE (<strong>ePrivacy</strong>) e delle Linee Guida Cookie del Garante italiano (10 giugno 2021).
             </p>
 
-            <h2>1. Titolare del Trattamento e Ambito</h2>
+            <h2>1. Titolare del Trattamento e Informazioni Legali (Art. 13 GDPR &amp; D.Lgs. 70/2003)</h2>
             <p>
-              Il Titolare del Trattamento dei dati personali trattati tramite l&apos;applicazione web <strong>GrindHub</strong> è il gestore indipendente della piattaforma GrindHub (operante in Italia, Unione Europea), contattabile per qualsiasi richiesta privacy o GDPR all&apos;indirizzo email dedicato <a href="mailto:privacy@grindhub.app">privacy@grindhub.app</a>. Puoi inoltre esercitare autonomamente i tuoi principali diritti GDPR (esportazione completa ed eliminazione irreversibile dell&apos;account) in qualsiasi momento direttamente dall&apos;interno dell&apos;app senza alcuna richiesta manuale.
+              Il Titolare del Trattamento dei dati personali raccolti tramite la piattaforma web <strong>GrindHub</strong> (operante in Italia, Unione Europea) è:
+            </p>
+            <ul>
+              <li>
+                <strong>Titolare / Prestatore del Servizio:</strong>{' '}
+                {hasIdentity
+                  ? LEGAL_CONFIG.controllerName
+                  : 'Gestore indipendente della piattaforma GrindHub (configurare NEXT_PUBLIC_LEGAL_CONTROLLER_NAME prima del lancio pubblico)'}
+              </li>
+              <li>
+                <strong>Sede Legale / Domicilio:</strong>{' '}
+                {LEGAL_CONFIG.controllerAddress || 'Italia, Unione Europea (configurare NEXT_PUBLIC_LEGAL_CONTROLLER_ADDRESS)'}
+              </li>
+              {LEGAL_CONFIG.controllerTaxId && (
+                <li>
+                  <strong>Partita IVA / C.F.:</strong> {LEGAL_CONFIG.controllerTaxId}
+                </li>
+              )}
+              {LEGAL_CONFIG.controllerPec && (
+                <li>
+                  <strong>PEC:</strong> {LEGAL_CONFIG.controllerPec}
+                </li>
+              )}
+              <li>
+                <strong>Email Privacy &amp; Segnalazioni (GDPR / DSA Art. 16):</strong>{' '}
+                <a href={`mailto:${LEGAL_CONFIG.privacyEmail}`}>{LEGAL_CONFIG.privacyEmail}</a>
+              </li>
+              <li>
+                <strong>Regione di Elaborazione Primaria:</strong> {LEGAL_CONFIG.hostingRegionLabelIt}
+              </li>
+            </ul>
+            <p>
+              Puoi esercitare autonomamente i tuoi principali diritti GDPR (esportazione completa, opt-out dalla directory pubblica ed eliminazione irreversibile dell&apos;account) direttamente dall&apos;interno dell&apos;app senza alcuna richiesta manuale.
             </p>
 
             <h2>2. Tipologie di Dati Raccolti e Natura del Conferimento (Art. 13(2)(e) GDPR)</h2>
-            <p>Applichiamo rigorosamente il principio di minimizzazione dei dati (Art. 5 GDPR):</p>
+            <p>Applichiamo rigorosamente il principio di minimizzazione e Privacy by Default (Artt. 5 e 25 GDPR):</p>
             <ul>
               <li>
-                <strong>Dati di Autenticazione Obbligatori (Google OAuth 2.0):</strong> indirizzo email (conservato esclusivamente in Supabase Auth, mai esposto sul profilo pubblico né usato come username predefinito), nome visualizzato, URL avatar Google (<code>lh3.googleusercontent.com</code>) e identificativo univoco (UUID). Il conferimento tramite Google OAuth è <strong>necessario</strong> per creare e proteggere il tuo account; GrindHub non riceve né memorizza mai la tua password Google.
+                <strong>Dati di Autenticazione Obbligatori (Google OAuth 2.0):</strong> indirizzo email (conservato esclusivamente in Supabase Auth, mai esposto sul profilo pubblico né usato come username predefinito) e identificativo univoco (UUID). Per tutelare la tua riservatezza alla registrazione (<strong>Privacy by Default</strong>), il profilo pubblico viene creato con un handle pseudonimo (<code>grinder_xxxxxx</code>) senza copiare automaticamente il tuo nome reale o la tua foto Google fino a una tua eventuale modifica volontaria. Il conferimento tramite Google OAuth e la conferma dell&apos;età (18+) sono <strong>necessari</strong> per creare e proteggere il tuo account; GrindHub non riceve né memorizza mai la tua password Google.
               </li>
               <li>
                 <strong>Dati Contabili e Telemetria Poker MTT (Inseriti dall&apos;Utente):</strong> sessioni di torneo registrate (buy-in, incassi, numero di tornei, ITM, durata, poker room, note), conti bankroll multi-piattaforma, ledger delle transazioni (<code>deposit</code>, <code>withdrawal</code>, <code>session_result</code>, <code>transfer</code>, <code>adjustment</code>) e obiettivi di carriera (<code>goals</code>).
@@ -127,32 +161,32 @@ export default function PrivacyPolicyPage() {
                   </tr>
                   <tr>
                     <td><code>grindhub_demo_welcome_seen_*</code></td>
-                    <td><code>sessionStorage</code></td>
-                    <td>Evita la riapertura ripetuta del modale introduttivo Demo Mode durante la stessa scheda di navigazione.</td>
-                    <td>Chiusura scheda browser / logout</td>
+                    <td><code>localStorage</code></td>
+                    <td>Evita la riapertura ripetuta del modale introduttivo Demo Mode tra schede diverse dello stesso utente.</td>
+                    <td>Persistente finché non cancellata / logout / wipe demo</td>
                   </tr>
                 </tbody>
               </table>
             </div>
 
-            <h2>5. Sicurezza, Isolamento RLS, Sub-Responsabili e Trasferimenti Extra-SEE</h2>
+            <h2>5. Security, Isolamento RLS, Sub-Responsabili e Trasferimenti Extra-SEE</h2>
             <ul>
               <li>
-                <strong>Isolamento Database (RLS) &amp; Configurazione Privata:</strong> tutte le 10 tabelle PostgreSQL applicano policy <strong>Row-Level Security (RLS)</strong> basate su <code>auth.uid()</code>. Le impostazioni private risiedono nella tabella dedicata <code>user_private_config</code> (accessibile esclusivamente al proprietario), separata dai campi pubblici di <code>profiles</code>. Le funzioni helper interne di sicurezza risiedono nello schema non esposto <code>private</code>. Tutte le scritture sul saldo e sul ledger passano attraverso funzioni atomiche <code>SECURITY INVOKER</code> protette dai trigger database <code>trg_protect_bankroll_balance</code> e <code>trg_protect_bankroll_transactions</code>.
+                <strong>Isolamento Database (RLS) &amp; Configurazione Privata:</strong> tutte le tabelle PostgreSQL applicano policy <strong>Row-Level Security (RLS)</strong> basate su <code>auth.uid()</code>. Le impostazioni private risiedono nella tabella dedicata <code>user_private_config</code> (accessibile esclusivamente al proprietario), separata dai campi pubblici di <code>profiles</code>. Le funzioni helper interne di sicurezza risiedono nello schema non esposto <code>private</code>. Tutte le scritture sul saldo e sul ledger passano attraverso funzioni atomiche <code>SECURITY INVOKER</code> protette dai trigger database <code>trg_protect_bankroll_balance</code> e <code>trg_protect_bankroll_transactions</code>.
               </li>
               <li>
-                <strong>Mascheramento Privacy lato Server:</strong> le funzioni <code>SECURITY DEFINER</code> di sola lettura (<code>get_player_public_stats</code>, <code>get_community_leaderboard</code>, <code>fetch_social_feed</code>) restituiscono <code>NULL</code> per qualsiasi statistica privata, escludono automaticamente gli account in Modalità Demo e verificano in tempo reale l&apos;esistenza dell&apos;account (<code>private.is_active_user()</code>).
+                <strong>Mascheramento Privacy lato Server &amp; Opt-Out Directory:</strong> le funzioni <code>SECURITY DEFINER</code> di sola lettura (<code>get_player_public_stats</code>, <code>get_community_leaderboard</code>, <code>fetch_social_feed</code>) applicano dinamicamente le tue scelte di privacy anche sui post storici, restituiscono <code>NULL</code> per qualsiasi statistica privata, escludono automaticamente gli account in Modalità Demo o gli utenti bloccati e verificano l&apos;esistenza dell&apos;account (<code>private.is_active_user()</code>). Puoi inoltre disattivare in qualsiasi momento la visibilità in Scopri e Classifica da <strong>Impostazioni &gt; Privacy</strong>.
               </li>
               <li>
-                <strong>Trasporto &amp; Header di Sicurezza:</strong> traffico cifrato TLS/HTTPS con header <code>Strict-Transport-Security</code> (HSTS), <code>Content-Security-Policy</code> (CSP) vincolata all&apos;origine dedicata del database, <code>X-Frame-Options: DENY</code>, <code>X-Content-Type-Options: nosniff</code>, <code>Referrer-Policy</code> e <code>Permissions-Policy</code>.
+                <strong>Trasporto &amp; Header di Sicurezza:</strong> traffico cifrato TLS/HTTPS con header <code>Strict-Transport-Security</code> (HSTS), <code>Content-Security-Policy</code> (CSP) vincolata all&apos;origine dedicata del database, <code>X-Frame-Options: DENY</code>, <code>X-Content-Type-Options: nosniff</code>, <code>Referrer-Policy</code>, <code>Cross-Origin-Opener-Policy</code> e <code>Permissions-Policy</code>.
               </li>
               <li>
                 <strong>Sub-Responsabili e Fornitori Esterni:</strong>
                 <ul>
                   <li><strong>Supabase Inc.</strong> — Database PostgreSQL e Supabase Auth ospitati su infrastruttura AWS EU (<code>eu-west-1</code>, Irlanda).</li>
-                  <li><strong>Vercel Inc.</strong> — Hosting applicativo Next.js e distribuzione Edge.</li>
-                  <li><strong>Google Ireland Limited / Google LLC</strong> — Provider di identità per autenticazione Google OAuth 2.0 e distribuzione avatar del profilo Google (<code>lh3.googleusercontent.com</code>).</li>
-                  <li><strong>DiceBear (<code>api.dicebear.com</code>)</strong> — Servizio opzionale di erogazione immagini SVG per gli avatar predefiniti selezionabili nelle Impostazioni (il browser richiede l&apos;immagine solo quando selezioni o visualizzi un avatar DiceBear).</li>
+                  <li><strong>Vercel Inc.</strong> — Hosting applicativo Next.js e funzioni server ancorate in regione UE (<code>fra1</code>, Francoforte).</li>
+                  <li><strong>Google Ireland Limited / Google LLC</strong> — Provider di identità per autenticazione Google OAuth 2.0 (e avatar Google <code>lh3.googleusercontent.com</code> se scelto volontariamente dall&apos;utente).</li>
+                  <li><strong>Avatar Predefiniti Self-Hosted (<code>/avatars/*.svg</code>)</strong> — Gli avatar predefiniti di GrindHub sono serviti direttamente dal nostro dominio senza chiamate a terze parti (eventuali avatar legacy su <code>api.dicebear.com</code> restano compatibili in sola lettura).</li>
                 </ul>
               </li>
               <li>
@@ -200,16 +234,48 @@ export default function PrivacyPolicyPage() {
               Welcome to <strong>GrindHub</strong>. Protecting your personal data is built directly into our architecture. This Privacy Policy is provided in accordance with Articles 13 and 14 of Regulation (EU) 2016/679 (<strong>GDPR</strong>), Directive 2002/58/EC (<strong>ePrivacy Directive</strong>), and the Italian Garante Cookie Guidelines (10 June 2021).
             </p>
 
-            <h2>1. Data Controller &amp; Scope</h2>
+            <h2>1. Data Controller &amp; Legal Operator Information (Art. 13 GDPR &amp; D.Lgs. 70/2003)</h2>
             <p>
-              The Data Controller for personal data processed via the <strong>GrindHub</strong> web platform is the independent operator of GrindHub (established in Italy, European Union), reachable for all privacy and GDPR inquiries at <a href="mailto:privacy@grindhub.app">privacy@grindhub.app</a>. You can also exercise your primary GDPR rights directly inside the application at any time through self-service data export and account erasure controls.
+              The Data Controller responsible for personal data processed via the <strong>GrindHub</strong> web platform (established in Italy, European Union) is:
+            </p>
+            <ul>
+              <li>
+                <strong>Data Controller / Service Provider:</strong>{' '}
+                {hasIdentity
+                  ? LEGAL_CONFIG.controllerName
+                  : 'Independent Operator of GrindHub (set NEXT_PUBLIC_LEGAL_CONTROLLER_NAME before public commercial launch)'}
+              </li>
+              <li>
+                <strong>Registered Office / Address:</strong>{' '}
+                {LEGAL_CONFIG.controllerAddress || 'Italy, European Union (set NEXT_PUBLIC_LEGAL_CONTROLLER_ADDRESS)'}
+              </li>
+              {LEGAL_CONFIG.controllerTaxId && (
+                <li>
+                  <strong>VAT / Tax ID:</strong> {LEGAL_CONFIG.controllerTaxId}
+                </li>
+              )}
+              {LEGAL_CONFIG.controllerPec && (
+                <li>
+                  <strong>Certified Email (PEC):</strong> {LEGAL_CONFIG.controllerPec}
+                </li>
+              )}
+              <li>
+                <strong>Privacy &amp; Legal Contact (GDPR / EU DSA Art. 16):</strong>{' '}
+                <a href={`mailto:${LEGAL_CONFIG.privacyEmail}`}>{LEGAL_CONFIG.privacyEmail}</a>
+              </li>
+              <li>
+                <strong>Primary Processing Region:</strong> {LEGAL_CONFIG.hostingRegionLabelEn}
+              </li>
+            </ul>
+            <p>
+              You can exercise your primary GDPR rights directly inside the application at any time through self-service data export, directory opt-out, and irreversible account erasure controls.
             </p>
 
             <h2>2. Categories of Personal Data Collected &amp; Provision Nature (Art. 13(2)(e) GDPR)</h2>
-            <p>We strictly enforce data minimization principles (Art. 5 GDPR):</p>
+            <p>We strictly enforce data minimization and Privacy-by-Default principles (Arts. 5 &amp; 25 GDPR):</p>
             <ul>
               <li>
-                <strong>Mandatory Authentication Data (Google OAuth 2.0):</strong> Email address (stored strictly in Supabase Auth, never exposed on public profiles or used as a default username), display name, Google profile avatar URL (<code>lh3.googleusercontent.com</code>), and unique UUID identifier. Providing Google OAuth authentication is <strong>contractually required</strong> to create and secure an account; GrindHub never accesses or stores your Google password.
+                <strong>Mandatory Authentication Data (Google OAuth 2.0):</strong> Email address (stored strictly in Supabase Auth, never exposed on public profiles or used as a default username) and unique UUID identifier. To protect your privacy on sign-up (<strong>Privacy by Default</strong>), your public profile starts with a pseudonymous handle (<code>grinder_xxxxxx</code>) and initials/local SVG avatar without automatically exposing your real Google full name or photo unless you voluntarily update your profile. Completing Google OAuth and 18+ confirmation is <strong>contractually required</strong> to create an account; GrindHub never accesses or stores your Google password.
               </li>
               <li>
                 <strong>Poker Accounting &amp; Telemetry Data (User-Entered):</strong> Logged MTT sessions (buy-ins, cashes, tournament count, ITM count, duration, poker rooms, notes), multi-room bankroll accounts, atomic ledger transactions (<code>deposit</code>, <code>withdrawal</code>, <code>session_result</code>, <code>transfer</code>, <code>adjustment</code>), and player goals.
@@ -273,9 +339,9 @@ export default function PrivacyPolicyPage() {
                   </tr>
                   <tr>
                     <td><code>grindhub_demo_welcome_seen_*</code></td>
-                    <td><code>sessionStorage</code></td>
-                    <td>Prevents re-opening the Demo Mode onboarding modal within the same browser tab session.</td>
-                    <td>Browser tab closed / sign-out</td>
+                    <td><code>localStorage</code></td>
+                    <td>Prevents re-opening the Demo Mode onboarding modal across tabs for the same user.</td>
+                    <td>Persistent until cleared / sign-out / demo wipe</td>
                   </tr>
                 </tbody>
               </table>
@@ -284,21 +350,21 @@ export default function PrivacyPolicyPage() {
             <h2>5. Security, RLS Isolation, Sub-Processors &amp; International Transfers</h2>
             <ul>
               <li>
-                <strong>Database Isolation (RLS) &amp; Private Config Separation:</strong> All 10 PostgreSQL tables enforce strict <strong>Row-Level Security (RLS)</strong> policies scoped to <code>auth.uid()</code>. Private settings live in a dedicated <code>user_private_config</code> table (owner-only RLS), separated from public <code>profiles</code> fields, and internal security helper functions live in a non-exposed <code>private</code> schema. All bankroll balance and ledger writes execute through atomic <code>SECURITY INVOKER</code> RPCs guarded by database triggers (<code>trg_protect_bankroll_balance</code> and <code>trg_protect_bankroll_transactions</code>).
+                <strong>Database Isolation (RLS) &amp; Private Config Separation:</strong> All PostgreSQL tables enforce strict <strong>Row-Level Security (RLS)</strong> policies scoped to <code>auth.uid()</code>. Private settings live in a dedicated <code>user_private_config</code> table (owner-only RLS), separated from public <code>profiles</code> fields, and internal security helper functions live in a non-exposed <code>private</code> schema. All bankroll balance and ledger writes execute through atomic <code>SECURITY INVOKER</code> RPCs guarded by database triggers (<code>trg_protect_bankroll_balance</code> and <code>trg_protect_bankroll_transactions</code>).
               </li>
               <li>
-                <strong>Server-Side Privacy Masking:</strong> Read-only <code>SECURITY DEFINER</code> RPCs (<code>get_player_public_stats</code>, <code>get_community_leaderboard</code>, <code>fetch_social_feed</code>) return <code>NULL</code> for hidden stats, exclude Demo Mode accounts automatically, and verify active account status (<code>private.is_active_user()</code>) on every request.
+                <strong>Server-Side Privacy Masking &amp; Directory Opt-Out:</strong> Read-only <code>SECURITY DEFINER</code> RPCs (<code>get_player_public_stats</code>, <code>get_community_leaderboard</code>, <code>fetch_social_feed</code>) dynamically redact historical posts according to your current privacy settings, return <code>NULL</code> for hidden stats, exclude Demo Mode or blocked users automatically, and verify active account status (<code>private.is_active_user()</code>). You can also opt out of public community discovery and leaderboards at any time under <strong>Settings &gt; Privacy</strong>.
               </li>
               <li>
-                <strong>Transport &amp; HTTP Security Headers:</strong> Encrypted HTTPS/TLS transport enforced with <code>Strict-Transport-Security</code> (HSTS), a pinned <code>Content-Security-Policy</code> (CSP), <code>X-Frame-Options: DENY</code>, <code>X-Content-Type-Options: nosniff</code>, <code>Referrer-Policy</code>, and <code>Permissions-Policy</code>.
+                <strong>Transport &amp; HTTP Security Headers:</strong> Encrypted HTTPS/TLS transport enforced with <code>Strict-Transport-Security</code> (HSTS), a pinned <code>Content-Security-Policy</code> (CSP), <code>X-Frame-Options: DENY</code>, <code>X-Content-Type-Options: nosniff</code>, <code>Referrer-Policy</code>, <code>Cross-Origin-Opener-Policy</code>, and <code>Permissions-Policy</code>.
               </li>
               <li>
-                <strong>Authorized Sub-Processors &amp; External Media Providers:</strong>
+                <strong>Authorized Sub-Processors &amp; Media Delivery:</strong>
                 <ul>
                   <li><strong>Supabase Inc.</strong> — PostgreSQL database and Authentication service hosted in AWS EU region (<code>eu-west-1</code>, Ireland).</li>
-                  <li><strong>Vercel Inc.</strong> — Next.js web application and Edge runtime hosting.</li>
-                  <li><strong>Google Ireland Limited / Google LLC</strong> — Identity provider for Google OAuth 2.0 sign-in and Google profile avatar delivery (<code>lh3.googleusercontent.com</code>).</li>
-                  <li><strong>DiceBear (<code>api.dicebear.com</code>)</strong> — Optional SVG avatar delivery for preset avatars selectable inside Settings (only requested by your browser when choosing or viewing a DiceBear avatar).</li>
+                  <li><strong>Vercel Inc.</strong> — Next.js web application and server functions pinned to EU region (<code>fra1</code>, Frankfurt).</li>
+                  <li><strong>Google Ireland Limited / Google LLC</strong> — Identity provider for Google OAuth 2.0 sign-in (and optional Google profile avatar delivery <code>lh3.googleusercontent.com</code> only if voluntarily restored by the user).</li>
+                  <li><strong>Self-Hosted Preset Avatars (<code>/avatars/*.svg</code>)</strong> — Preset avatars are served directly from GrindHub with zero third-party requests (legacy <code>api.dicebear.com</code> avatars remain supported read-only).</li>
                 </ul>
               </li>
               <li>

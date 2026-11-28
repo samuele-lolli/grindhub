@@ -25,7 +25,7 @@ export const DEFAULT_PRIVACY: PlayerPrivacySettings = {
 };
 
 const PUBLIC_PROFILE_COLUMNS =
-  'id, username, display_name, avatar_url, bio, country, years_playing, primary_game_type, preferred_stakes, platforms, achievements, display_currency, created_at';
+  'id, username, display_name, avatar_url, bio, country, years_playing, primary_game_type, preferred_stakes, platforms, achievements, display_currency, is_discoverable, created_at';
 
 function normalizePrivacy(raw?: Record<string, unknown> | null): PlayerPrivacySettings {
   const p = raw || {};
@@ -71,6 +71,8 @@ function mapProfileRow(
     preferences: isCurrentUser ? rawPrefs : undefined,
     achievements: (publicRow.achievements as string[]) || [],
     achievementDates: isCurrentUser ? rawDates || {} : undefined,
+    isDiscoverable:
+      typeof publicRow.is_discoverable === 'boolean' ? publicRow.is_discoverable : true,
     demoStatus: isCurrentUser
       ? ((privateRow?.demo_status as PlayerProfile['demoStatus']) || 'uninitialized')
       : undefined,
@@ -107,11 +109,6 @@ export const profileService = {
     );
   },
 
-  /** Backward-compatible alias for `getOwnProfile`. */
-  async getProfile(id: string): Promise<PlayerProfile | null> {
-    return this.getOwnProfile(id);
-  },
-
   /**
    * Updates public profile fields (`profiles`) and/or private settings (`user_private_config`).
    * Runs `profiles` update first so username uniqueness failures never leave partial private writes.
@@ -134,6 +131,9 @@ export const profileService = {
       publicUpdates.preferred_stakes = updates.preferredStakes;
     }
     if (updates.platforms !== undefined) publicUpdates.platforms = updates.platforms;
+    if (updates.isDiscoverable !== undefined) {
+      publicUpdates.is_discoverable = updates.isDiscoverable;
+    }
     if (updates.displayCurrency !== undefined) {
       publicUpdates.display_currency = updates.displayCurrency;
     } else if (updates.preferences?.currency !== undefined) {
@@ -157,6 +157,28 @@ export const profileService = {
         .update(privateUpdates)
         .eq('user_id', id);
       if (error) throw error;
+    }
+  },
+
+  /**
+   * Records client 18+ / Terms / Privacy acceptance timestamp into `user_private_config.terms_accepted_at`
+   * once per account (non-blocking best-effort on first authenticated hydration).
+   */
+  async recordLegalAcceptance(userId: string, acceptedAtIso: string): Promise<void> {
+    const parsed = new Date(acceptedAtIso);
+    if (Number.isNaN(parsed.getTime())) return;
+
+    const { error } = await supabase
+      .from('user_private_config')
+      .update({
+        terms_accepted_at: parsed.toISOString(),
+        updated_at: new Date().toISOString(),
+      })
+      .eq('user_id', userId)
+      .is('terms_accepted_at', null);
+
+    if (error) {
+      console.warn('Could not sync terms_accepted_at:', error.message);
     }
   },
 
@@ -193,13 +215,16 @@ export const profileService = {
    * Searches public profiles safely (only explicit public columns, escapes `_` LIKE wildcards,
    * strips PostgREST `.or()` metacharacters; active demo users are excluded by RLS).
    */
-  async searchPlayers(query: string): Promise<PlayerProfile[]> {
+  async searchPlayers(query: string, excludeUserId?: string): Promise<PlayerProfile[]> {
     const safeQuery = query
       .trim()
       .replace(/[,()%*\\]/g, '')
       .replace(/_/g, '\\_');
 
-    let req = supabase.from('profiles').select(PUBLIC_PROFILE_COLUMNS);
+    let req = supabase.from('profiles').select(PUBLIC_PROFILE_COLUMNS).eq('is_discoverable', true);
+    if (excludeUserId) {
+      req = req.neq('id', excludeUserId);
+    }
     if (safeQuery) {
       req = req.or(`username.ilike.%${safeQuery}%,display_name.ilike.%${safeQuery}%`);
     }

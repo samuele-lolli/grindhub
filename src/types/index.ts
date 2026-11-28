@@ -169,6 +169,8 @@ export interface PlayerProfile {
   achievementDates?: Record<string, string>;
   /** Onboarding demo data lifecycle state (populated for current user). */
   demoStatus?: 'uninitialized' | 'active' | 'cleared';
+  /** Whether the user is discoverable in community search and leaderboard. */
+  isDiscoverable?: boolean;
   /** `true` when this profile represents the authenticated user. */
   isCurrentUser?: boolean;
 }
@@ -298,6 +300,35 @@ export interface CommunityLeaderboardEntry {
 // Goals & Achievements
 // ---------------------------------------------------------------------------
 
+/** Target categories for EU DSA Art. 16 abuse reporting. */
+export type ReportTargetType = 'post' | 'comment' | 'user';
+
+/** Categories of community violation reports. */
+export type ReportReason =
+  | 'spam'
+  | 'harassment'
+  | 'scam_phishing'
+  | 'impersonation'
+  | 'illegal_content'
+  | 'other';
+
+/** A blocked user summary for Privacy settings management. */
+export interface BlockedUserEntry {
+  id: string;
+  username: string;
+  displayName: string;
+  avatar: string;
+  blockedAt: string;
+}
+
+/** Followers and following summary returned by `get_follow_summary` RPC. */
+export interface FollowSummary {
+  followersCount: number;
+  followingCount: number;
+  followers: SocialAuthorSummary[];
+  following: SocialAuthorSummary[];
+}
+
 /** Goal metric categories. */
 export type GoalType = 'volume' | 'profit' | 'roi' | 'time' | 'bankroll' | 'custom';
 
@@ -322,6 +353,12 @@ export interface Goal {
   deadline: string;
   /** Current lifecycle status. */
   status: GoalStatus;
+  /** Explicit ISO 8601 start date for period evaluation (defaults to createdAt). */
+  startDate?: string;
+  /** For `bankroll` goals: when true, ignores external deposits/withdrawals/transfers. */
+  excludeDeposits?: boolean;
+  /** Initial playable bankroll snapshot when creating an organic `bankroll` goal. */
+  baselineValue?: number;
   /** ISO 8601 creation timestamp. */
   createdAt: string;
   /** ISO 8601 timestamp when the goal was completed, if applicable. */

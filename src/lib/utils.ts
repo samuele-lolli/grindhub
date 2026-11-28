@@ -47,6 +47,44 @@ const currencySymbols: Record<Currency, string> = {
   GBP: '£',
 };
 
+/**
+ * Returns the display symbol for a supported currency (`€` fallback).
+ */
+export function getCurrencySymbol(currency: Currency = 'EUR'): string {
+  return currencySymbols[currency] ?? '€';
+}
+
+/**
+ * Normalizes an arbitrary currency string to a supported `Currency` code.
+ */
+export function normalizeCurrency(currency?: string | null): Currency {
+  const upper = (currency || '').trim().toUpperCase();
+  if (upper === 'USD' || upper === 'EUR' || upper === 'GBP') {
+    return upper;
+  }
+  return 'EUR';
+}
+
+/**
+ * Sums bankroll account balances using integer-cent arithmetic so floating-point
+ * drift (e.g. `0.1 + 0.2`) never leaks into dashboard KPIs, goals, or exports.
+ * When `onlyPlayable` is `true` (default), includes `poker_room` accounts only.
+ */
+export function sumAccountBalances(
+  accounts: Pick<BankrollAccount, 'balance' | 'category'>[],
+  onlyPlayable = true,
+): number {
+  let totalCents = 0;
+  for (const acc of accounts) {
+    if (onlyPlayable && acc.category !== 'poker_room') continue;
+    const raw = Number(acc.balance);
+    if (Number.isFinite(raw)) {
+      totalCents += Math.round(raw * 100);
+    }
+  }
+  return totalCents / 100;
+}
+
 export interface FormatCurrencyOptions {
   /** Optional UI locale (`'en'` or `'it'`). Defaults to `'en'`. */
   locale?: Locale;
@@ -639,86 +677,45 @@ export function buildPlayableBankrollCurve(
 }
 
 // ---------------------------------------------------------------------------
-// Streak & Drawdown Calculations
-// ---------------------------------------------------------------------------
-
-/**
- * Calculates the signed current session streak starting from the most recent session:
- * - `+N` for N consecutive profitable sessions (`profit > 0`)
- * - `-N` for N consecutive losing sessions (`profit < 0`)
- * - `0` when empty or when the most recent session broke even (`profit === 0`).
- */
-export function calculateCurrentStreak(sessions: Session[]): number {
-  if (sessions.length === 0) return 0;
-  const sorted = sortSessionsDesc(sessions);
-  const firstProfit = getSessionProfit(sorted[0]);
-  if (firstProfit === 0) return 0;
-
-  const direction = firstProfit > 0 ? 1 : -1;
-  let streak = 0;
-
-  for (const session of sorted) {
-    const p = getSessionProfit(session);
-    if (direction === 1 && p > 0) {
-      streak++;
-    } else if (direction === -1 && p < 0) {
-      streak--;
-    } else {
-      break;
-    }
-  }
-  return streak;
-}
-
-/**
- * Finds the longest winning streak across all sessions.
- */
-export function calculateBestStreak(sessions: Session[]): number {
-  const sorted = sortSessionsAsc(sessions);
-  let best = 0;
-  let current = 0;
-  for (const session of sorted) {
-    if (getSessionProfit(session) > 0) {
-      current++;
-      best = Math.max(best, current);
-    } else {
-      current = 0;
-    }
-  }
-  return best;
-}
-
-/**
- * Calculates the maximum peak-to-trough cumulative drawdown (returned as a non-negative amount).
- */
-export function calculateMaxDrawdown(sessions: Session[]): number {
-  if (sessions.length === 0) return 0;
-  const sorted = sortSessionsAsc(sessions);
-  let cumCents = 0;
-  let peakCents = 0;
-  let maxDdCents = 0;
-
-  for (const s of sorted) {
-    cumCents += Math.round(getSessionProfit(s) * 100);
-    if (cumCents > peakCents) {
-      peakCents = cumCents;
-    }
-    const dd = peakCents - cumCents;
-    if (dd > maxDdCents) {
-      maxDdCents = dd;
-    }
-  }
-  return maxDdCents / 100;
-}
-
-// ---------------------------------------------------------------------------
 // Data Export Utilities (CSV / JSON)
 // ---------------------------------------------------------------------------
 
 /**
+ * Escapes a single CSV cell per RFC-4180 and neutralizes spreadsheet
+ * formula-injection prefixes (`=`, `+`, `-`, `@`, `\t`, `\r`) on non-numeric strings.
+ */
+export function escapeCsvCell(val: string | number | null | undefined): string {
+  if (val === null || val === undefined) return '';
+  let str = String(val);
+  if (
+    typeof val === 'string' &&
+    /^[=+\-@\t\r]/.test(str) &&
+    !/^[+-]?\d+(\.\d+)?$/.test(str.trim())
+  ) {
+    str = `'${str}`;
+  }
+  if (/[",\n\r]/.test(str)) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+}
+
+/**
+ * Serializes headers and rows to an RFC-4180 CSV string with UTF-8 BOM.
+ */
+export function buildCsvString(
+  headers: string[],
+  rows: (string | number | null | undefined)[][],
+): string {
+  const lines = [
+    headers.map(escapeCsvCell).join(','),
+    ...rows.map((r) => r.map(escapeCsvCell).join(',')),
+  ];
+  return '\uFEFF' + lines.join('\r\n');
+}
+
+/**
  * Triggers a browser download of an RFC-4180 CSV file with UTF-8 BOM for Excel.
- * Neutralizes spreadsheet formula-injection prefixes (`=`, `+`, `-`, `@`, `\t`, `\r`)
- * on non-numeric string cells.
  */
 export function downloadCsv(
   filename: string,
@@ -726,26 +723,8 @@ export function downloadCsv(
   rows: (string | number | null | undefined)[][],
 ): void {
   if (typeof window === 'undefined') return;
-  const escapeCell = (val: string | number | null | undefined): string => {
-    if (val === null || val === undefined) return '';
-    let str = String(val);
-    if (
-      typeof val === 'string' &&
-      /^[=+\-@\t\r]/.test(str) &&
-      !/^[+-]?\d+(\.\d+)?$/.test(str.trim())
-    ) {
-      str = `'${str}`;
-    }
-    if (/[",\n\r]/.test(str)) {
-      return `"${str.replace(/"/g, '""')}"`;
-    }
-    return str;
-  };
-  const lines = [
-    headers.map(escapeCell).join(','),
-    ...rows.map((r) => r.map(escapeCell).join(',')),
-  ];
-  const blob = new Blob(['\uFEFF' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
+  const csvContent = buildCsvString(headers, rows);
+  const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;

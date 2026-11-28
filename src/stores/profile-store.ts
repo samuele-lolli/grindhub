@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import type { PlayerProfile } from '@/types';
 import { profileService } from '@/lib/services/profile-service';
+import { emitCrossTabSync } from '@/lib/cross-tab-sync';
 
 interface ProfileState {
   profile: PlayerProfile | null;
@@ -40,6 +41,7 @@ export const useProfileStore = create<ProfileStore>()((set) => ({
           },
         };
       });
+      emitCrossTabSync(userId, ['profile']);
     } catch (error) {
       console.error('Failed to update profile:', error);
       throw error;

@@ -7,6 +7,10 @@ import type {
   SocialAuthorSummary,
   CommunityLeaderboardEntry,
   Currency,
+  FollowSummary,
+  BlockedUserEntry,
+  ReportTargetType,
+  ReportReason,
 } from '@/types';
 
 function normalizeCurrency(raw: unknown): Currency | undefined {
@@ -490,5 +494,134 @@ export const socialService = {
     ]);
 
     return { posts, comments, kudos, following };
+  },
+
+  /**
+   * Retrieves follower/following counts (and member lists for the caller's own profile)
+   * via `get_follow_summary` SECURITY DEFINER RPC.
+   */
+  async fetchFollowSummary(targetUserId: string): Promise<FollowSummary> {
+    const { data, error } = await supabase.rpc('get_follow_summary', {
+      target_user_id: targetUserId,
+    });
+    if (error) throw error;
+
+    const payload = (data || {}) as {
+      followersCount?: number;
+      followingCount?: number;
+      followers?: Array<Record<string, unknown>>;
+      following?: Array<Record<string, unknown>>;
+    };
+
+    const mapSummaryList = (items: Array<Record<string, unknown>> | undefined): SocialAuthorSummary[] =>
+      (items ?? [])
+        .map((item) => mapJoinedAuthor(item))
+        .filter((x): x is SocialAuthorSummary => Boolean(x));
+
+    return {
+      followersCount: Number(payload.followersCount ?? 0),
+      followingCount: Number(payload.followingCount ?? 0),
+      followers: mapSummaryList(payload.followers),
+      following: mapSummaryList(payload.following),
+    };
+  },
+
+  /**
+   * Fetches all users currently blocked by `blockerId`, resolving safe display metadata.
+   */
+  async fetchBlockedUsers(blockerId: string): Promise<BlockedUserEntry[]> {
+    const { data, error } = await supabase
+      .from('user_blocks')
+      .select('blocked_id, created_at')
+      .eq('blocker_id', blockerId)
+      .order('created_at', { ascending: false });
+
+    if (error) throw error;
+    if (!data || data.length === 0) return [];
+
+    const blockedIds = data.map((row) => String(row.blocked_id));
+    const { data: profilesData } = await supabase
+      .from('profiles')
+      .select('id, username, display_name, avatar_url')
+      .in('id', blockedIds);
+
+    const profileMap = new Map<string, Record<string, unknown>>(
+      (profilesData ?? []).map((p) => [String(p.id), p as unknown as Record<string, unknown>]),
+    );
+
+    return data.map((row) => {
+      const id = String(row.blocked_id);
+      const prof = profileMap.get(id);
+      return {
+        id,
+        username: String(prof?.username ?? 'player'),
+        displayName: String(prof?.display_name ?? 'Blocked Player'),
+        avatar: String(prof?.avatar_url ?? ''),
+        blockedAt: String(row.created_at),
+      };
+    });
+  },
+
+  /**
+   * Blocks `blockedId` for `blockerId` and removes any active follow relationship between them.
+   */
+  async blockUser(blockerId: string, blockedId: string): Promise<void> {
+    if (!blockerId || !blockedId || blockerId === blockedId) return;
+
+    const { error } = await supabase
+      .from('user_blocks')
+      .upsert(
+        { blocker_id: blockerId, blocked_id: blockedId },
+        { onConflict: 'blocker_id,blocked_id', ignoreDuplicates: true },
+      );
+
+    if (error) throw error;
+
+    await Promise.allSettled([
+      supabase
+        .from('social_follows')
+        .delete()
+        .eq('follower_id', blockerId)
+        .eq('following_id', blockedId),
+    ]);
+  },
+
+  /**
+   * Removes an existing block between `blockerId` and `blockedId`.
+   */
+  async unblockUser(blockerId: string, blockedId: string): Promise<void> {
+    const { error } = await supabase
+      .from('user_blocks')
+      .delete()
+      .eq('blocker_id', blockerId)
+      .eq('blocked_id', blockedId);
+
+    if (error) throw error;
+  },
+
+  /**
+   * Submits a community / EU DSA Art. 16 moderation report for a post, comment, or user.
+   */
+  async submitReport(params: {
+    reporterId: string;
+    targetType: ReportTargetType;
+    targetPostId?: string;
+    targetCommentId?: string;
+    targetUserId?: string;
+    reason: ReportReason;
+    details?: string;
+  }): Promise<void> {
+    const trimmedDetails = params.details?.trim().slice(0, 500) || null;
+    const { error } = await supabase.from('content_reports').insert({
+      reporter_id: params.reporterId,
+      target_type: params.targetType,
+      target_post_id: params.targetType === 'post' ? params.targetPostId ?? null : null,
+      target_comment_id: params.targetType === 'comment' ? params.targetCommentId ?? null : null,
+      target_user_id: params.targetUserId ?? null,
+      reason: params.reason,
+      details: trimmedDetails,
+    });
+
+    if (error) throw error;
   },
 };

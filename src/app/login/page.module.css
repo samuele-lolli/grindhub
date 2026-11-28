@@ -1,12 +1,20 @@
 .container {
-  min-height: 100vh;
+  min-height: 100svh;
   display: flex;
   align-items: center;
   justify-content: center;
   position: relative;
-  overflow: hidden;
+  overflow-x: hidden;
   background: var(--bg-primary);
   padding: var(--space-4);
+}
+
+@media (max-width: 768px) {
+  .container {
+    align-items: flex-start;
+    padding-top: var(--space-6);
+    padding-bottom: 168px;
+  }
 }
 
 .card {
@@ -16,6 +24,7 @@
   border: 1px solid var(--border-primary);
   border-radius: var(--radius-2xl);
   padding: var(--space-8);
+  padding-top: calc(var(--space-8) + 12px);
   width: 100%;
   max-width: 440px;
   text-align: center;
@@ -25,14 +34,17 @@
 
 .localeBtn {
   position: absolute;
-  top: 16px;
-  right: 16px;
+  top: 14px;
+  right: 14px;
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 5px;
-  padding: 5px 10px;
+  min-width: 56px;
+  min-height: 40px;
+  padding: 6px 12px;
   border-radius: 999px;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 700;
   background: var(--bg-tertiary);
   color: var(--text-secondary);
@@ -153,10 +165,51 @@
 }
 
 .legal {
-  margin-top: 24px;
-  font-size: 0.85rem;
+  margin-top: 16px;
+  font-size: 0.78rem;
   color: var(--text-muted);
   text-align: center;
+  line-height: 1.5;
+}
+
+.legalCheckRow {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  text-align: left;
+  padding: 10px 12px;
+  margin-bottom: 16px;
+  border-radius: var(--radius-md);
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border-primary);
+  transition: border-color var(--transition-fast);
+}
+
+.legalCheckRowWarn {
+  border-color: var(--accent-red);
+  background: rgba(255, 59, 92, 0.08);
+}
+
+.legalCheckbox {
+  width: 20px;
+  height: 20px;
+  min-width: 20px;
+  margin-top: 1px;
+  accent-color: var(--accent-blue);
+  cursor: pointer;
+}
+
+.legalCheckLabel {
+  font-size: 0.84rem;
+  color: var(--text-secondary);
+  line-height: 1.45;
+  cursor: pointer;
+}
+
+.legalCheckLabel a {
+  color: var(--accent-blue);
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
 
 .legal a {

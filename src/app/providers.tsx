@@ -24,6 +24,7 @@ import { bankrollService } from '@/lib/services/bankroll-service';
 import { socialService } from '@/lib/services/social-service';
 import { goalsService } from '@/lib/services/goals-service';
 import { demoService } from '@/lib/services/demo-service';
+import { subscribeCrossTabSync } from '@/lib/cross-tab-sync';
 
 export function Providers({ children }: { children: React.ReactNode }) {
   return (
@@ -52,23 +53,40 @@ const APP_ROUTES = [
 
 function clearDemoSessionStorage(): void {
   if (typeof window === 'undefined') return;
-  const keysToRemove: string[] = [];
+  const sessionKeys: string[] = [];
   for (let i = 0; i < window.sessionStorage.length; i++) {
     const key = window.sessionStorage.key(i);
     if (key && key.startsWith('grindhub_demo_welcome_seen_')) {
-      keysToRemove.push(key);
+      sessionKeys.push(key);
     }
   }
-  keysToRemove.forEach((key) => window.sessionStorage.removeItem(key));
+  sessionKeys.forEach((key) => window.sessionStorage.removeItem(key));
+
+  const localKeys: string[] = [];
+  for (let i = 0; i < window.localStorage.length; i++) {
+    const key = window.localStorage.key(i);
+    if (key && key.startsWith('grindhub_demo_welcome_seen_')) {
+      localKeys.push(key);
+    }
+  }
+  localKeys.forEach((key) => window.localStorage.removeItem(key));
 }
 
 /**
  * Seamlessly migrates any legacy `@supabase/supabase-js` localStorage session
- * into `@supabase/ssr` cookies on first load so returning users remain signed in.
+ * into `@supabase/ssr` cookies on first load so returning users remain signed in,
+ * and validates the session against `supabase.auth.getUser()` to clear stale tokens.
  */
 async function resolveInitialSession() {
   const { data } = await supabase.auth.getSession();
-  if (data.session) return data.session;
+  if (data.session) {
+    const { data: userData, error: userErr } = await supabase.auth.getUser();
+    if (!userErr && userData.user) {
+      return data.session;
+    }
+    await supabase.auth.signOut({ scope: 'local' }).catch(() => undefined);
+    return null;
+  }
 
   if (typeof window !== 'undefined') {
     const legacyKeys: string[] = [];
@@ -137,6 +155,7 @@ function RootContent({ children }: { children: React.ReactNode }) {
   const resetSocialState = useSocialStore((s) => s.resetSocialState);
   const setGoals = useGoalsStore((s) => s.setGoals);
   const setAchievements = useGoalsStore((s) => s.setAchievements);
+  const resetGoalsRuntimeState = useGoalsStore((s) => s.resetGoalsRuntimeState);
   const hydrateSettings = useSettingsStore((s) => s.hydrateSettings);
   const resetSettings = useSettingsStore((s) => s.resetSettings);
 
@@ -147,8 +166,7 @@ function RootContent({ children }: { children: React.ReactNode }) {
       setAccounts([]);
       setTransactions([]);
       resetSocialState();
-      setGoals([]);
-      setAchievements([]);
+      resetGoalsRuntimeState();
       setPlayers([]);
       resetSettings();
       if (!options?.preserveLocale) {
@@ -162,8 +180,7 @@ function RootContent({ children }: { children: React.ReactNode }) {
       setAccounts,
       setTransactions,
       resetSocialState,
-      setGoals,
-      setAchievements,
+      resetGoalsRuntimeState,
       setPlayers,
       resetSettings,
     ],
@@ -344,6 +361,18 @@ function RootContent({ children }: { children: React.ReactNode }) {
         loadedUserIdRef.current = userId;
         setLoadedUserId(userId);
 
+        if (typeof window !== 'undefined') {
+          try {
+            const acceptedAt = window.localStorage.getItem('grindhub-legal-accepted-at');
+            if (acceptedAt) {
+              window.localStorage.removeItem('grindhub-legal-accepted-at');
+              void profileService.recordLegalAcceptance(userId, acceptedAt);
+            }
+          } catch {
+            // Ignore storage errors
+          }
+        }
+
         // Post-hydration non-blocking evaluation & background social warm-up
         // (isolated so social/leaderboard latency or errors never block core app access)
         void useGoalsStore.getState().evaluateActiveGoals(sessionsData).catch(console.error);
@@ -353,8 +382,9 @@ function RootContent({ children }: { children: React.ReactNode }) {
           socialService.fetchFollowing(userId),
           socialService.fetchFollowersCount(userId),
           socialService.fetchCommunityLeaderboard(),
-          profileService.searchPlayers(''),
-        ]).then(([feedRes, followingRes, followersRes, leaderboardRes, playersRes]) => {
+          profileService.searchPlayers('', userId),
+          socialService.fetchBlockedUsers(userId),
+        ]).then(([feedRes, followingRes, followersRes, leaderboardRes, playersRes, blockedRes]) => {
           if (cancelled || useProfileStore.getState().profile?.id !== userId) return;
 
           if (feedRes.status === 'fulfilled') {
@@ -381,6 +411,9 @@ function RootContent({ children }: { children: React.ReactNode }) {
             setPlayers(playersRes.value);
           } else {
             console.error('Background player directory fetch failed:', playersRes.reason);
+          }
+          if (blockedRes.status === 'fulfilled') {
+            useSocialStore.setState({ blockedUsers: blockedRes.value });
           }
         });
       } catch (err) {
@@ -417,8 +450,87 @@ function RootContent({ children }: { children: React.ReactNode }) {
     setPlayers,
   ]);
 
-  const isLegalRoute = LEGAL_ROUTES.some((route) => pathname.startsWith(route));
-  const isLoginRoute = pathname.startsWith('/login');
+  useEffect(() => {
+    if (!loadedUserId) return;
+    return subscribeCrossTabSync((msg) => {
+      if (msg.userId !== loadedUserId || useProfileStore.getState().profile?.id !== loadedUserId) {
+        return;
+      }
+      const scopes = new Set(msg.scopes);
+
+      if (scopes.has('demo_cleared') || scopes.has('profile')) {
+        void profileService.getOwnProfile(loadedUserId).then((fresh) => {
+          if (!fresh || useProfileStore.getState().profile?.id !== loadedUserId) return;
+          setupProfile(fresh);
+          if (fresh.preferences) {
+            hydrateSettings(fresh.preferences);
+            if (fresh.preferences.locale === 'it' || fresh.preferences.locale === 'en') {
+              setLocale(fresh.preferences.locale);
+            }
+          }
+          const achDates = fresh.achievementDates || {};
+          setAchievements(
+            (fresh.achievements || []).map((id) => ({ id, unlockedAt: achDates[id] || '' })),
+          );
+        }).catch(console.error);
+      }
+
+      if (scopes.has('sessions')) {
+        void sessionService.fetchSessions(loadedUserId).then((freshSessions) => {
+          if (useProfileStore.getState().profile?.id !== loadedUserId) return;
+          setSessions(freshSessions);
+          void useGoalsStore.getState().evaluateActiveGoals(freshSessions);
+        }).catch(console.error);
+      }
+
+      if (scopes.has('bankroll')) {
+        void Promise.all([
+          bankrollService.fetchAccounts(loadedUserId),
+          bankrollService.fetchTransactions(loadedUserId),
+        ]).then(([freshAccs, freshTxs]) => {
+          if (useProfileStore.getState().profile?.id !== loadedUserId) return;
+          setAccounts(freshAccs);
+          setTransactions(freshTxs);
+          void useGoalsStore.getState().evaluateActiveGoals();
+        }).catch(console.error);
+      }
+
+      if (scopes.has('goals')) {
+        void goalsService.fetchGoals(loadedUserId).then((freshGoals) => {
+          if (useProfileStore.getState().profile?.id !== loadedUserId) return;
+          setGoals(freshGoals);
+        }).catch(console.error);
+      }
+
+      if (scopes.has('social')) {
+        void Promise.allSettled([
+          useSocialStore.getState().loadFeed(),
+          useSocialStore.getState().loadFollows(loadedUserId),
+          useSocialStore.getState().loadLeaderboard(),
+          useSocialStore.getState().loadBlockedUsers(loadedUserId),
+        ]);
+      }
+
+      if (scopes.has('settings')) {
+        void useSettingsStore.persist.rehydrate();
+      }
+    });
+  }, [
+    loadedUserId,
+    setupProfile,
+    hydrateSettings,
+    setLocale,
+    setAchievements,
+    setSessions,
+    setAccounts,
+    setTransactions,
+    setGoals,
+  ]);
+
+  const isLegalRoute = LEGAL_ROUTES.some(
+    (route) => pathname === route || pathname.startsWith(`${route}/`),
+  );
+  const isLoginRoute = pathname === '/login' || pathname.startsWith('/login/');
   const isKnownAppRoute = APP_ROUTES.some((route) =>
     route === '/' ? pathname === '/' : pathname === route || pathname.startsWith(`${route}/`),
   );

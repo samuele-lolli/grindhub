@@ -26,6 +26,7 @@ import {
   Play,
   AlertCircle,
   Check,
+  RotateCcw,
 } from 'lucide-react';
 import { useGoalsStore, ACHIEVEMENT_DEFINITIONS } from '@/stores/goals-store';
 import { useSessionStore } from '@/stores/session-store';
@@ -38,11 +39,14 @@ import { useI18n } from '@/i18n';
 import {
   formatDate,
   formatCurrency,
+  getCurrencySymbol,
   formatNumber,
   dateInputToIso,
   isoToDateInput,
   getCalendarDaysRemaining,
+  sumAccountBalances,
 } from '@/lib/utils';
+import { getGoalPresetDateRange, type GoalPeriodPreset } from '@/lib/goal-math';
 import type { Goal, GoalType } from '@/types';
 import styles from './page.module.css';
 
@@ -68,8 +72,6 @@ export default function GoalsPage() {
   const updateGoal = useGoalsStore((s) => s.updateGoal);
   const deleteGoal = useGoalsStore((s) => s.deleteGoal);
   const updateProgress = useGoalsStore((s) => s.updateProgress);
-  const checkAchievements = useGoalsStore((s) => s.checkAchievements);
-  const evaluateActiveGoals = useGoalsStore((s) => s.evaluateActiveGoals);
 
   const profile = useProfileStore((s) => s.profile);
   const sessions = useSessionStore((s) => s.sessions);
@@ -77,12 +79,10 @@ export default function GoalsPage() {
   const accounts = useBankrollStore((s) => s.accounts);
   const settings = useSettingsStore((s) => s.settings);
   const currency = settings?.currency || 'EUR';
+  const currencySym = getCurrencySymbol(currency);
 
   const stats = useMemo(() => getStats(sessions), [getStats, sessions]);
-  const playableBankroll = useMemo(
-    () => accounts.filter((a) => a.category === 'poker_room').reduce((sum, a) => sum + a.balance, 0),
-    [accounts]
-  );
+  const playableBankroll = useMemo(() => sumAccountBalances(accounts, true), [accounts]);
 
   const [showModal, setShowModal] = useState(false);
   const [editingGoalId, setEditingGoalId] = useState<string | null>(null);
@@ -96,7 +96,10 @@ export default function GoalsPage() {
     description: '',
     type: 'volume' as GoalType,
     targetValue: '',
+    periodPreset: 'custom' as GoalPeriodPreset,
+    startDate: '',
     deadline: '',
+    excludeDeposits: true,
   });
 
   const goalTypeOptions: { value: GoalType; label: string; icon: React.ReactNode }[] = useMemo(
@@ -115,11 +118,6 @@ export default function GoalsPage() {
   const pausedGoals = useMemo(() => goals.filter((g) => g.status === 'paused'), [goals]);
   const completedGoals = useMemo(() => goals.filter((g) => g.status === 'completed'), [goals]);
   const failedGoals = useMemo(() => goals.filter((g) => g.status === 'failed'), [goals]);
-
-  useEffect(() => {
-    checkAchievements(stats).catch(console.error);
-    evaluateActiveGoals(sessions).catch(console.error);
-  }, [sessions, stats, playableBankroll, checkAchievements, evaluateActiveGoals]);
 
   const goalTemplates: GoalTemplateItem[] = useMemo(
     () => [
@@ -251,7 +249,10 @@ export default function GoalsPage() {
       description: '',
       type: 'volume',
       targetValue: '',
+      periodPreset: 'custom',
+      startDate: todayInputStr,
       deadline: getDefaultDeadlineInput(),
+      excludeDeposits: true,
     });
     setShowModal(true);
   };
@@ -264,19 +265,65 @@ export default function GoalsPage() {
       description: goal.description || '',
       type: goal.type,
       targetValue: goal.targetValue.toString(),
+      periodPreset: 'custom',
+      startDate: goal.startDate
+        ? isoToDateInput(goal.startDate)
+        : goal.createdAt
+          ? isoToDateInput(goal.createdAt)
+          : todayInputStr,
       deadline: goal.deadline ? isoToDateInput(goal.deadline) : '',
+      excludeDeposits: goal.excludeDeposits ?? true,
     });
     setShowModal(true);
   };
 
-  const applyTemplateToForm = (template: GoalTemplateItem) => {
+  const handleRepeatGoal = (goal: Goal) => {
+    const range = getGoalPresetDateRange('this_month');
+    setEditingGoalId(null);
+    setResumeOnEditSave(false);
     setForm({
-      title: template.title,
-      description: template.description,
+      title: goal.title,
+      description: goal.description || '',
+      type: goal.type,
+      targetValue: goal.targetValue.toString(),
+      periodPreset: 'this_month',
+      startDate: todayInputStr,
+      deadline: range.deadlineInput >= todayInputStr ? range.deadlineInput : getDefaultDeadlineInput(),
+      excludeDeposits: goal.excludeDeposits ?? true,
+    });
+    setShowModal(true);
+  };
+
+  const handlePeriodPresetChange = (preset: GoalPeriodPreset) => {
+    const { startDateInput, deadlineInput } = getGoalPresetDateRange(preset);
+    setForm((prev) => ({
+      ...prev,
+      periodPreset: preset,
+      startDate: startDateInput,
+      deadline: deadlineInput,
+    }));
+  };
+
+  const applyTemplateToForm = (template: GoalTemplateItem) => {
+    const localizeMoney = (txt: string) =>
+      template.type === 'profit' || template.type === 'bankroll'
+        ? txt.replace(/[€$£]/g, currencySym)
+        : txt;
+    const isMonthlyTemplate = template.id === 'vol_500' || template.id === 'prof_2000';
+    const preset: GoalPeriodPreset = isMonthlyTemplate ? 'this_month' : 'custom';
+    const range = getGoalPresetDateRange(preset);
+
+    setForm((prev) => ({
+      ...prev,
+      title: localizeMoney(template.title),
+      description: localizeMoney(template.description),
       type: template.type,
       targetValue: String(template.targetValue),
-      deadline: form.deadline || getDefaultDeadlineInput(),
-    });
+      periodPreset: preset,
+      startDate: range.startDateInput,
+      deadline: range.deadlineInput,
+      excludeDeposits: true,
+    }));
   };
 
   const handleSaveGoal = useCallback(
@@ -286,7 +333,7 @@ export default function GoalsPage() {
 
       const cleanTitle = form.title.trim();
       if (!cleanTitle) {
-        toast.error(t.common.error);
+        toast.error(t.goals.titleRequiredErr);
         return;
       }
 
@@ -306,6 +353,9 @@ export default function GoalsPage() {
         return;
       }
 
+      const startDateIso = form.startDate
+        ? dateInputToIso(form.startDate)
+        : dateInputToIso(todayInputStr);
       const deadlineIso = form.deadline
         ? dateInputToIso(form.deadline)
         : dateInputToIso(getDefaultDeadlineInput());
@@ -325,7 +375,9 @@ export default function GoalsPage() {
             description: form.description.trim(),
             type: form.type,
             targetValue: parsedTarget,
+            startDate: startDateIso,
             deadline: deadlineIso,
+            excludeDeposits: form.excludeDeposits,
             ...(resumeOnEditSave ? { status: 'active' as const } : {}),
           });
           if (typeChanged) {
@@ -343,7 +395,10 @@ export default function GoalsPage() {
             type: form.type,
             targetValue: parsedTarget,
             currentValue: 0,
+            startDate: startDateIso,
             deadline: deadlineIso,
+            excludeDeposits: form.excludeDeposits,
+            baselineValue: form.type === 'bankroll' ? playableBankroll : 0,
             status: 'active',
           });
           toast.success(t.goals.goalSavedToast);
@@ -352,7 +407,16 @@ export default function GoalsPage() {
         setShowModal(false);
         setEditingGoalId(null);
         setResumeOnEditSave(false);
-        setForm({ title: '', description: '', type: 'volume', targetValue: '', deadline: '' });
+        setForm({
+          title: '',
+          description: '',
+          type: 'volume',
+          targetValue: '',
+          periodPreset: 'custom',
+          startDate: todayInputStr,
+          deadline: getDefaultDeadlineInput(),
+          excludeDeposits: true,
+        });
       } catch {
         toast.error(t.common.error);
       } finally {
@@ -362,6 +426,7 @@ export default function GoalsPage() {
     [
       isSubmitting,
       form,
+      todayInputStr,
       playableBankroll,
       editingGoalId,
       resumeOnEditSave,
@@ -405,7 +470,14 @@ export default function GoalsPage() {
         description: goal.description || '',
         type: goal.type,
         targetValue: goal.targetValue.toString(),
+        periodPreset: 'custom',
+        startDate: goal.startDate
+          ? isoToDateInput(goal.startDate)
+          : goal.createdAt
+            ? isoToDateInput(goal.createdAt)
+            : todayInputStr,
         deadline: getDefaultDeadlineInput(),
+        excludeDeposits: goal.excludeDeposits ?? true,
       });
       setShowModal(true);
       toast.info(t.goals.expiredPaused);
@@ -475,9 +547,11 @@ export default function GoalsPage() {
         locale
       )} ${t.goals.unitMtts}`;
     }
-    return `${formatNumber(Math.round(goal.currentValue), 0, locale)} / ${formatNumber(
+    const curDecimals = Number.isInteger(goal.currentValue) ? 0 : 2;
+    const tgtDecimals = Number.isInteger(goal.targetValue) ? 0 : 2;
+    return `${formatNumber(goal.currentValue, curDecimals, locale)} / ${formatNumber(
       goal.targetValue,
-      0,
+      tgtDecimals,
       locale
     )}`;
   };
@@ -651,10 +725,10 @@ export default function GoalsPage() {
               }}
               aria-label={t.goals.logProgress}
               style={{
-                width: '72px',
-                height: '26px',
-                padding: '2px 8px',
-                fontSize: '12px',
+                width: '78px',
+                minHeight: '36px',
+                padding: '4px 8px',
+                fontSize: '16px',
                 fontFamily: 'var(--font-mono)',
                 textAlign: 'center',
               }}
@@ -806,8 +880,8 @@ export default function GoalsPage() {
                       <label>{t.goals.targetValue}</label>
                       <input
                         type="number"
-                        step="0.1"
-                        min="0.1"
+                        step={form.type === 'volume' ? '1' : '0.01'}
+                        min={form.type === 'volume' ? '1' : '0.01'}
                         value={form.targetValue}
                         onChange={(e) => setForm({ ...form, targetValue: e.target.value })}
                         required
@@ -816,14 +890,101 @@ export default function GoalsPage() {
                     </div>
                   </div>
                   <div className={styles.formGroup}>
-                    <label>{t.goals.deadline}</label>
-                    <input
-                      type="date"
-                      min={!editingGoalId || resumeOnEditSave ? todayInputStr : undefined}
-                      value={form.deadline}
-                      onChange={(e) => setForm({ ...form, deadline: e.target.value })}
-                    />
+                    <label>{t.goals.timeframePresetLabel}</label>
+                    <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                      {(
+                        [
+                          ['today', t.goals.presetToday],
+                          ['this_week', t.goals.presetThisWeek],
+                          ['this_month', t.goals.presetThisMonth],
+                          ['custom', t.goals.presetCustom],
+                        ] as const
+                      ).map(([presetId, presetLabel]) => (
+                        <button
+                          key={presetId}
+                          type="button"
+                          onClick={() => handlePeriodPresetChange(presetId)}
+                          style={{
+                            padding: '8px 12px',
+                            minHeight: '38px',
+                            borderRadius: 'var(--radius-md)',
+                            fontSize: '12px',
+                            fontWeight: 600,
+                            cursor: 'pointer',
+                            background:
+                              form.periodPreset === presetId
+                                ? 'var(--accent-blue-bg)'
+                                : 'var(--bg-glass)',
+                            color:
+                              form.periodPreset === presetId
+                                ? 'var(--accent-blue)'
+                                : 'var(--text-secondary)',
+                            border: `1px solid ${
+                              form.periodPreset === presetId
+                                ? 'var(--accent-blue)'
+                                : 'var(--border-primary)'
+                            }`,
+                          }}
+                        >
+                          {presetLabel}
+                        </button>
+                      ))}
+                    </div>
                   </div>
+                  <div className={styles.formRow}>
+                    <div className={styles.formGroup}>
+                      <label>{t.goals.startDateLabel}</label>
+                      <input
+                        type="date"
+                        value={form.startDate}
+                        onChange={(e) =>
+                          setForm({ ...form, periodPreset: 'custom', startDate: e.target.value })
+                        }
+                      />
+                    </div>
+                    <div className={styles.formGroup}>
+                      <label>{t.goals.deadline}</label>
+                      <input
+                        type="date"
+                        min={!editingGoalId || resumeOnEditSave ? todayInputStr : undefined}
+                        value={form.deadline}
+                        onChange={(e) =>
+                          setForm({ ...form, periodPreset: 'custom', deadline: e.target.value })
+                        }
+                      />
+                    </div>
+                  </div>
+                  {form.type === 'bankroll' && (
+                    <label
+                      style={{
+                        display: 'flex',
+                        alignItems: 'flex-start',
+                        gap: '10px',
+                        padding: '10px 12px',
+                        borderRadius: 'var(--radius-md)',
+                        background: 'var(--bg-glass)',
+                        border: '1px solid var(--border-primary)',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={form.excludeDeposits}
+                        onChange={(e) =>
+                          setForm({ ...form, excludeDeposits: e.target.checked })
+                        }
+                        style={{ width: '18px', height: '18px', marginTop: '2px', flexShrink: 0 }}
+                      />
+                      <span style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
+                        <span style={{ fontSize: '13px', fontWeight: 600, color: 'var(--text-primary)' }}>
+                          {t.goals.organicBankrollLabel}
+                        </span>
+                        <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
+                          {t.goals.organicBankrollHint}
+                        </span>
+                      </span>
+                    </label>
+                  )}
                 </form>
               </div>
 
@@ -927,7 +1088,18 @@ export default function GoalsPage() {
                         : ''}
                     </p>
                   </div>
-                  {renderDeleteControls(goal.id)}
+                  <div style={{ display: 'flex', gap: '4px', alignItems: 'center' }}>
+                    <button
+                      type="button"
+                      className={styles.actionGoalBtn}
+                      onClick={() => handleRepeatGoal(goal)}
+                      title={t.goals.repeatGoalBtn}
+                      aria-label={t.goals.repeatGoalBtn}
+                    >
+                      <RotateCcw size={14} />
+                    </button>
+                    {renderDeleteControls(goal.id)}
+                  </div>
                 </div>
                 <div className={styles.progressContainer}>
                   <div className={styles.progressBar}>
@@ -971,6 +1143,15 @@ export default function GoalsPage() {
                     </p>
                   </div>
                   <div style={{ display: 'flex', gap: '4px' }}>
+                    <button
+                      type="button"
+                      className={styles.actionGoalBtn}
+                      onClick={() => handleRepeatGoal(goal)}
+                      title={t.goals.repeatGoalBtn}
+                      aria-label={t.goals.repeatGoalBtn}
+                    >
+                      <RotateCcw size={14} />
+                    </button>
                     <button
                       type="button"
                       className={styles.actionGoalBtn}
@@ -1056,6 +1237,11 @@ export default function GoalsPage() {
                   </div>
                   <span className={styles.achTitle}>{def.name}</span>
                   <span className={styles.achDesc}>{def.description}</span>
+                  {def.id === 'roi_king' && stats.totalTournaments >= 50 && stats.roi < 25 && (
+                    <span style={{ fontSize: '11px', color: 'var(--accent-gold)', marginTop: '4px' }}>
+                      {t.goals.roiKingNeedRoiHint}
+                    </span>
+                  )}
                   <div style={{ width: '100%', marginTop: 'auto', paddingTop: '10px' }}>
                     <div
                       style={{

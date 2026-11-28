@@ -48,9 +48,10 @@ import {
   getPlatformLabel,
   cn,
   isoToDateInput,
-  downloadCsv,
   buildPlayableBankrollCurve,
+  sumAccountBalances,
 } from '@/lib/utils';
+import { exportBankrollLedgerCsv } from '@/lib/exports';
 import { Tooltip as UITooltip } from '@/components/ui/Tooltip';
 import type { Platform, BankrollCategory, TimeFilter } from '@/types';
 import styles from './page.module.css';
@@ -163,17 +164,8 @@ export default function BankrollPage() {
     return () => window.removeEventListener('resize', updateViewport);
   }, []);
 
-  const playableBankroll = useMemo(
-    () =>
-      accounts
-        .filter((a) => a.category === 'poker_room')
-        .reduce((sum, a) => sum + a.balance, 0),
-    [accounts],
-  );
-  const totalPortfolio = useMemo(
-    () => accounts.reduce((sum, a) => sum + a.balance, 0),
-    [accounts],
-  );
+  const playableBankroll = useMemo(() => sumAccountBalances(accounts, true), [accounts]);
+  const totalPortfolio = useMemo(() => sumAccountBalances(accounts, false), [accounts]);
   const hasPokerRooms = useMemo(
     () => accounts.some((a) => a.category === 'poker_room'),
     [accounts],
@@ -562,38 +554,9 @@ export default function BankrollPage() {
   const visibleTx = useMemo(() => sortedTx.slice(0, visibleTxCount), [sortedTx, visibleTxCount]);
 
   const handleExportLedgerCsv = useCallback(() => {
-    const rows = sortedTx.map((tx) => {
-      const acc = accounts.find((a) => a.id === tx.accountId);
-      const signedAmt = tx.type === 'withdrawal' ? -Math.abs(tx.amount) : tx.amount;
-      return [
-        isoToDateInput(tx.date),
-        acc?.name || t.bankroll.deletedAccount,
-        acc?.category || '',
-        tx.type,
-        signedAmt.toFixed(2),
-        acc?.currency || currency,
-        tx.sessionId || '',
-        tx.transferGroupId || '',
-        tx.notes || '',
-      ];
-    });
-    downloadCsv(
-      `grindhub-bankroll-ledger-${getTodayDateInput()}.csv`,
-      [
-        'Date',
-        'Account',
-        'Category',
-        'Type',
-        'Signed_Amount',
-        'Currency',
-        'Linked_Session_ID',
-        'Transfer_Group_ID',
-        'Notes',
-      ],
-      rows,
-    );
+    exportBankrollLedgerCsv(accounts, sortedTx, locale, currency);
     toast.success(t.bankroll.exportedToast);
-  }, [sortedTx, accounts, currency, toast, t.bankroll.exportedToast, t.bankroll.deletedAccount]);
+  }, [sortedTx, accounts, locale, currency, toast, t.bankroll.exportedToast]);
 
   const chartOptions = useMemo(
     () => ({
@@ -1018,9 +981,11 @@ export default function BankrollPage() {
                     <select
                       value={accountFilter}
                       onChange={(e) => setAccountFilter(e.target.value)}
+                      className={styles.ledgerSelect}
                       style={{
-                        padding: '3px 6px',
-                        fontSize: '11px',
+                        padding: '6px 10px',
+                        minHeight: '36px',
+                        fontSize: '13px',
                         borderRadius: '4px',
                         background: 'var(--bg-tertiary)',
                         color: 'var(--text-secondary)',
@@ -1049,8 +1014,9 @@ export default function BankrollPage() {
                       type="button"
                       onClick={() => setTxFilter(f.id)}
                       style={{
-                        padding: '3px 8px',
-                        fontSize: '11px',
+                        padding: '6px 10px',
+                        minHeight: '36px',
+                        fontSize: '12px',
                         fontFamily: 'var(--font-mono)',
                         fontWeight: 600,
                         borderRadius: '4px',
@@ -1656,6 +1622,17 @@ export default function BankrollPage() {
         )}
 
       <SyncBalancesModal isOpen={showSyncModal} onClose={() => setShowSyncModal(false)} />
+      <p
+        style={{
+          marginTop: '16px',
+          fontSize: '12px',
+          color: 'var(--text-muted)',
+          lineHeight: 1.5,
+          textAlign: 'center',
+        }}
+      >
+        {t.settings.exportLegalDisclaimer}
+      </p>
     </>
   );
 }

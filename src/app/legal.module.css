@@ -17,6 +17,7 @@
   display: inline-flex;
   align-items: center;
   gap: 8px;
+  min-height: 40px;
   padding: 8px 16px;
   border-radius: var(--radius-md);
   background: var(--bg-glass);
@@ -37,7 +38,8 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 7px 12px;
+  min-height: 40px;
+  padding: 8px 14px;
   border-radius: 999px;
   background: var(--bg-tertiary);
   border: 1px solid var(--border-primary);

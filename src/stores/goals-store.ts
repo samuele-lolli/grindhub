@@ -1,6 +1,8 @@
 import { create } from 'zustand';
 import type { Goal, GoalStatus, PlayerStats, Session } from '@/types';
-import { getCalendarDaysRemaining, isoToDateInput } from '@/lib/utils';
+import { getCalendarDaysRemaining } from '@/lib/utils';
+import { evaluateGoalMetric } from '@/lib/goal-math';
+import { emitCrossTabSync } from '@/lib/cross-tab-sync';
 import { goalsService } from '@/lib/services/goals-service';
 import { profileService } from '@/lib/services/profile-service';
 import { getTranslations } from '@/i18n';
@@ -178,6 +180,7 @@ interface GoalsActions {
   updateProgress: (id: string, value: number, options?: { sampleMet?: boolean }) => Promise<void>;
   checkAchievements: (stats: PlayerStats) => Promise<void>;
   evaluateActiveGoals: (sessionsOverride?: Session[]) => Promise<void>;
+  resetGoalsRuntimeState: () => void;
 }
 
 type GoalsStore = GoalsState & GoalsActions;
@@ -199,6 +202,7 @@ export const useGoalsStore = create<GoalsStore>()((set, get) => ({
           (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
         ),
       }));
+      emitCrossTabSync(userId, ['goals']);
       await get().evaluateActiveGoals();
     } catch (error) {
       console.error('Failed to add goal:', error);
@@ -245,6 +249,7 @@ export const useGoalsStore = create<GoalsStore>()((set, get) => ({
       set((state) => ({
         goals: state.goals.map((g) => (g.id === id ? ({ ...g, ...nextUpdates } as Goal) : g)),
       }));
+      emitCrossTabSync(useProfileStore.getState().profile?.id, ['goals']);
       await get().evaluateActiveGoals();
     } catch (error) {
       console.error('Failed to update goal:', error);
@@ -258,6 +263,7 @@ export const useGoalsStore = create<GoalsStore>()((set, get) => ({
       set((state) => ({
         goals: state.goals.filter((g) => g.id !== id),
       }));
+      emitCrossTabSync(useProfileStore.getState().profile?.id, ['goals']);
     } catch (error) {
       console.error('Failed to delete goal:', error);
       throw error;
@@ -325,6 +331,7 @@ export const useGoalsStore = create<GoalsStore>()((set, get) => ({
       set((state) => ({
         goals: state.goals.map((g) => (g.id === id ? ({ ...g, ...updates } as Goal) : g)),
       }));
+      emitCrossTabSync(targetUserId, ['goals']);
 
       // Auto-share ONLY when transitioning to completed AND user has cleared Demo Mode
       if (newStatus === 'completed') {
@@ -382,49 +389,17 @@ export const useGoalsStore = create<GoalsStore>()((set, get) => ({
         const { useBankrollStore } = await import('./bankroll-store');
 
         const allSessions = sessionsOverride ?? useSessionStore.getState().sessions;
-        const getStatsFn = useSessionStore.getState().getStats;
-        const playableBankroll = useBankrollStore.getState().getTotalBankroll(true);
+        const { accounts, transactions } = useBankrollStore.getState();
 
         for (const goal of evaluableGoals) {
-          const startDay = goal.createdAt ? isoToDateInput(goal.createdAt) : '2020-01-01';
-          const endDay = goal.deadline ? isoToDateInput(goal.deadline) : '';
-
-          const relevantSessions = allSessions.filter((s) => {
-            const sDay = isoToDateInput(s.date);
-            if (sDay < startDay) return false;
-            if (endDay && sDay > endDay) return false;
-            return true;
-          });
-          const goalStats = getStatsFn(relevantSessions);
-
-          let newValue = goal.currentValue;
-          let sampleMet = true;
-
-          switch (goal.type) {
-            case 'profit':
-              newValue = Math.round(goalStats.totalProfit * 100) / 100;
-              break;
-            case 'volume':
-              newValue = goalStats.totalTournaments;
-              break;
-            case 'roi':
-              newValue = Math.round(goalStats.roi * 10) / 10;
-              sampleMet = goalStats.totalTournaments >= 10;
-              break;
-            case 'time':
-              newValue = Math.round((goalStats.totalHoursPlayed || 0) * 10) / 10;
-              break;
-            case 'bankroll':
-              newValue = Math.round(playableBankroll * 100) / 100;
-              break;
-            case 'custom':
-              newValue = goal.currentValue;
-              break;
-          }
-
-          if (typeof newValue !== 'number' || !Number.isFinite(newValue)) {
-            newValue = 0;
-          }
+          const { value: rawValue, sampleMet } = evaluateGoalMetric(
+            goal,
+            allSessions,
+            accounts,
+            transactions,
+          );
+          const newValue =
+            typeof rawValue === 'number' && Number.isFinite(rawValue) ? rawValue : 0;
 
           await updateProgress(goal.id, newValue, { sampleMet });
         }
@@ -526,15 +501,26 @@ export const useGoalsStore = create<GoalsStore>()((set, get) => ({
               content: isItalian
                 ? `🏆 Ho appena sbloccato il trofeo "${title}"! ${desc}.`
                 : `🏆 I just unlocked the "${title}" achievement! ${desc}.`,
+              data: {
+                achievementId: def.id,
+              },
               isPublic: true,
             })
             .catch(console.error);
         }
       }
+      emitCrossTabSync(targetUserId, ['goals', 'profile']);
     } catch (error) {
       console.error('Failed to persist unlocked achievements:', error);
     } finally {
       newIds.forEach((id) => pendingAchievementUnlocks.delete(id));
     }
+  },
+
+  resetGoalsRuntimeState: () => {
+    pendingGoalUpdates.clear();
+    pendingAchievementUnlocks.clear();
+    evalQueued = false;
+    set({ goals: [], achievements: [] });
   },
 }));

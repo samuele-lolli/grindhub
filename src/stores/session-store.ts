@@ -14,6 +14,7 @@ import {
   sortSessionsDesc,
 } from '@/lib/utils';
 import { sessionService, type SessionLedgerSyncEntry } from '@/lib/services/session-service';
+import { emitCrossTabSync } from '@/lib/cross-tab-sync';
 import { useProfileStore } from './profile-store';
 import { useGoalsStore } from './goals-store';
 import { useSettingsStore } from './settings-store';
@@ -168,6 +169,7 @@ export const useSessionStore = create<SessionStore>()((set, get) => ({
           .catch(console.error);
       }
 
+      emitCrossTabSync(userId, ['sessions', 'bankroll', 'goals', 'social']);
       return newSession;
     } catch (error) {
       console.error('Failed to add session:', error);
@@ -226,6 +228,7 @@ export const useSessionStore = create<SessionStore>()((set, get) => ({
 
       await useGoalsStore.getState().evaluateActiveGoals(updatedSessions).catch(console.error);
       void useGoalsStore.getState().checkAchievements(get().getStats(updatedSessions));
+      emitCrossTabSync(userId, ['sessions', 'bankroll', 'goals', 'social']);
 
       return savedSession;
     } catch (error) {
@@ -259,6 +262,7 @@ export const useSessionStore = create<SessionStore>()((set, get) => ({
 
       await useGoalsStore.getState().evaluateActiveGoals(updatedSessions).catch(console.error);
       void useGoalsStore.getState().checkAchievements(get().getStats(updatedSessions));
+      emitCrossTabSync(userId, ['sessions', 'bankroll', 'goals', 'social']);
     } catch (error) {
       console.error('Failed to delete session:', error);
       throw error;

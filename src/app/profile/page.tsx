@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useMemo, useState, useEffect, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import Link from 'next/link';
 import {
   MapPin,
@@ -16,6 +17,7 @@ import {
   Trophy,
   Eye,
   Lock,
+  X,
 } from 'lucide-react';
 import { useProfileStore } from '@/stores/profile-store';
 import { useSettingsStore } from '@/stores/settings-store';
@@ -23,7 +25,8 @@ import { useSessionStore } from '@/stores/session-store';
 import { useSocialStore } from '@/stores/social-store';
 import { useGoalsStore, ACHIEVEMENT_DEFINITIONS } from '@/stores/goals-store';
 import { profileService } from '@/lib/services/profile-service';
-import type { PlayerProfile, PlayerStats } from '@/types';
+import { socialService } from '@/lib/services/social-service';
+import type { FollowSummary, PlayerProfile, PlayerStats } from '@/types';
 import { useI18n } from '@/i18n';
 import {
   formatCurrency,
@@ -69,6 +72,29 @@ export default function ProfilePage() {
     profile: PlayerProfile;
     stats: Partial<PlayerStats> | null;
   } | null>(null);
+  const [followListModal, setFollowListModal] = useState<'followers' | 'following' | null>(null);
+  const [followSummary, setFollowSummary] = useState<FollowSummary | null>(null);
+  const [isLoadingFollowList, setIsLoadingFollowList] = useState(false);
+
+  const profileId = profile?.id;
+
+  const openFollowListModal = useCallback(
+    async (kind: 'followers' | 'following') => {
+      if (!profileId) return;
+      setFollowListModal(kind);
+      setIsLoadingFollowList(true);
+      try {
+        const summary = await socialService.fetchFollowSummary(profileId);
+        setFollowSummary(summary);
+      } catch (err) {
+        console.error('Failed to fetch follow summary:', err);
+        toast.error(t.common.error);
+      } finally {
+        setIsLoadingFollowList(false);
+      }
+    },
+    [profileId, toast, t.common.error],
+  );
 
   const handleViewProfile = useCallback(
     async (userId: string) => {
@@ -356,15 +382,25 @@ export default function ProfilePage() {
         </div>
         <div className={styles.heroRight}>
           <div className={styles.followStats}>
-            <div className={styles.followStat}>
+            <button
+              type="button"
+              onClick={() => void openFollowListModal('following')}
+              className={styles.followStat}
+              style={{ background: 'transparent', border: 'none', cursor: 'pointer', padding: '4px 8px' }}
+            >
               <span className={styles.followCount}>{following.length}</span>
               <span className={styles.followLabel}>{t.profile.following}</span>
-            </div>
+            </button>
             <div className={styles.followDivider} />
-            <div className={styles.followStat}>
+            <button
+              type="button"
+              onClick={() => void openFollowListModal('followers')}
+              className={styles.followStat}
+              style={{ background: 'transparent', border: 'none', cursor: 'pointer', padding: '4px 8px' }}
+            >
               <span className={styles.followCount}>{followersCount}</span>
               <span className={styles.followLabel}>{t.profile.followers}</span>
-            </div>
+            </button>
             <div className={styles.followDivider} />
             <div className={styles.followStat}>
               <span className={styles.followCount}>
@@ -651,6 +687,164 @@ export default function ProfilePage() {
           selectedProfile={selectedProfile}
           onClose={() => setSelectedProfile(null)}
         />
+      )}
+
+      {followListModal && typeof document !== 'undefined' && createPortal(
+        <div
+          onClick={() => setFollowListModal(null)}
+          role="dialog"
+          aria-modal="true"
+          aria-label={
+            followListModal === 'followers'
+              ? t.profile.followersListTitle
+              : t.profile.followingListTitle
+          }
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 'var(--z-modal)',
+            background: 'rgba(5, 8, 17, 0.8)',
+            backdropFilter: 'blur(8px)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '16px',
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              width: '100%',
+              maxWidth: '420px',
+              maxHeight: '85svh',
+              overflowY: 'auto',
+              background: 'var(--bg-secondary)',
+              border: '1px solid var(--border-primary)',
+              borderRadius: 'var(--radius-lg)',
+              padding: '20px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '12px',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+              <h3 style={{ margin: 0, fontSize: '16px', fontWeight: 700, color: 'var(--text-primary)' }}>
+                {followListModal === 'followers'
+                  ? `${t.profile.followersListTitle} (${followSummary?.followersCount ?? followersCount})`
+                  : `${t.profile.followingListTitle} (${followSummary?.followingCount ?? following.length})`}
+              </h3>
+              <button
+                type="button"
+                aria-label={t.common.closeModal}
+                onClick={() => setFollowListModal(null)}
+                style={{
+                  minWidth: '40px',
+                  minHeight: '40px',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  background: 'transparent',
+                  border: 'none',
+                  color: 'var(--text-muted)',
+                  cursor: 'pointer',
+                }}
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            {isLoadingFollowList ? (
+              <p style={{ color: 'var(--text-secondary)', fontSize: '13px', padding: '16px 0', textAlign: 'center' }}>
+                {t.common.loading}
+              </p>
+            ) : (
+              (() => {
+                const items =
+                  followListModal === 'followers'
+                    ? (followSummary?.followers ?? [])
+                    : (followSummary?.following ?? []);
+                if (items.length === 0) {
+                  return (
+                    <p style={{ color: 'var(--text-muted)', fontSize: '13px', padding: '16px 0', textAlign: 'center' }}>
+                      {t.profile.emptyFollowList}
+                    </p>
+                  );
+                }
+                return (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                    {items.map((person) => {
+                      const isCurrentlyFollowed = following.includes(person.id);
+                      return (
+                        <div
+                          key={person.id}
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            gap: '10px',
+                            padding: '8px 10px',
+                            borderRadius: 'var(--radius-md)',
+                            background: 'var(--bg-glass)',
+                            border: '1px solid var(--border-secondary)',
+                          }}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setFollowListModal(null);
+                              void handleViewProfile(person.id);
+                            }}
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: '10px',
+                              minWidth: 0,
+                              flex: 1,
+                              background: 'transparent',
+                              border: 'none',
+                              padding: 0,
+                              cursor: 'pointer',
+                              textAlign: 'left',
+                            }}
+                          >
+                            <Avatar name={person.displayName} src={person.avatar} size="sm" />
+                            <div style={{ minWidth: 0 }}>
+                              <span style={{ display: 'block', fontSize: '13px', fontWeight: 600, color: 'var(--text-primary)' }}>
+                                {person.displayName}
+                              </span>
+                              <span style={{ fontSize: '12px', color: 'var(--text-muted)' }}>
+                                @{person.username}
+                              </span>
+                            </div>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={pendingFollowId === person.id}
+                            onClick={() => handleToggleFollow(person.id, isCurrentlyFollowed)}
+                            style={{
+                              padding: '6px 10px',
+                              minHeight: '36px',
+                              borderRadius: 'var(--radius-md)',
+                              fontSize: '12px',
+                              fontWeight: 600,
+                              background: isCurrentlyFollowed ? 'var(--bg-tertiary)' : 'var(--accent-blue)',
+                              color: isCurrentlyFollowed ? 'var(--text-secondary)' : '#fff',
+                              border: '1px solid var(--border-primary)',
+                              cursor: 'pointer',
+                            }}
+                          >
+                            {isCurrentlyFollowed ? t.profile.unfollow : t.profile.follow}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                );
+              })()
+            )}
+          </div>
+        </div>,
+        document.body,
       )}
     </div>
   );

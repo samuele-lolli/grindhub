@@ -5,12 +5,13 @@ import Link from 'next/link';
 import { format } from 'date-fns';
 import { RefreshCw, Loader2, ChevronUp, ChevronDown, ArrowRight } from 'lucide-react';
 import { useBankrollStore } from '@/stores/bankroll-store';
-import { useGoalsStore } from '@/stores/goals-store';
+import { useProfileStore } from '@/stores/profile-store';
 import { useSettingsStore } from '@/stores/settings-store';
+import { bankrollService } from '@/lib/services/bankroll-service';
 import { useI18n } from '@/i18n';
 import { useToast } from './Toast';
 import { Modal } from './Modal';
-import { formatCurrency, getProfitClass, dateInputToIso } from '@/lib/utils';
+import { formatCurrency, getCurrencySymbol, getProfitClass, dateInputToIso } from '@/lib/utils';
 import localStyles from './SyncBalancesModal.module.css';
 
 interface SyncBalancesModalProps {
@@ -19,21 +20,25 @@ interface SyncBalancesModalProps {
 }
 
 /**
- * SyncBalancesModal — Awaits atomic RPC adjustments sequentially so live room balances
- * reconcile cleanly without race conditions or mid-loop input resets.
+ * SyncBalancesModal — Pre-fetches fresh live balances when opened and submits
+ * all balance changes atomically via `batch_sync_account_balances` RPC.
  */
 export function SyncBalancesModal({ isOpen, onClose }: SyncBalancesModalProps) {
   const { t, formatMessage } = useI18n();
   const accounts = useBankrollStore((s) => s.accounts);
-  const addTransaction = useBankrollStore((s) => s.addTransaction);
+  const syncAccountBalancesBatch = useBankrollStore((s) => s.syncAccountBalancesBatch);
   const settings = useSettingsStore((s) => s.settings);
   const defaultCurrency = settings?.currency || 'EUR';
   const { toast } = useToast();
 
   const [balances, setBalances] = useState<Record<string, string>>({});
   const [notes, setNotes] = useState('');
+  const [syncDate, setSyncDate] = useState(() => format(new Date(), 'yyyy-MM-dd'));
   const [isSubmitting, setIsSubmitting] = useState(false);
   const wasOpenRef = useRef(false);
+  const dirtyIdsRef = useRef(new Set<string>());
+
+  const todayStr = format(new Date(), 'yyyy-MM-dd');
 
   const pokerRoomAccounts = useMemo(
     () => accounts.filter((a) => a.category === 'poker_room'),
@@ -48,10 +53,11 @@ export function SyncBalancesModal({ isOpen, onClose }: SyncBalancesModalProps) {
     [pokerRoomAccounts, otherAccounts],
   );
 
-  // Initialize inputs ONLY when modal transitions from closed -> open
+  // Initialize inputs ONLY when modal transitions from closed -> open, and pre-fetch fresh DB balances
   useEffect(() => {
     if (isOpen && !wasOpenRef.current) {
       wasOpenRef.current = true;
+      dirtyIdsRef.current.clear();
       const currentAccounts = useBankrollStore.getState().accounts;
       const initial: Record<string, string> = {};
       currentAccounts.forEach((acc) => {
@@ -59,12 +65,39 @@ export function SyncBalancesModal({ isOpen, onClose }: SyncBalancesModalProps) {
       });
       setBalances(initial);
       setNotes('');
+      setSyncDate(format(new Date(), 'yyyy-MM-dd'));
+
+      const userId = useProfileStore.getState().profile?.id;
+      if (userId) {
+        let cancelled = false;
+        void bankrollService
+          .fetchAccounts(userId)
+          .then((fresh) => {
+            if (cancelled || !wasOpenRef.current) return;
+            if (useProfileStore.getState().profile?.id !== userId) return;
+            useBankrollStore.getState().setAccounts(fresh);
+            setBalances((prev) => {
+              const next = { ...prev };
+              for (const acc of fresh) {
+                if (!dirtyIdsRef.current.has(acc.id)) {
+                  next[acc.id] = acc.balance.toString();
+                }
+              }
+              return next;
+            });
+          })
+          .catch(() => undefined);
+        return () => {
+          cancelled = true;
+        };
+      }
     } else if (!isOpen && wasOpenRef.current) {
       wasOpenRef.current = false;
     }
   }, [isOpen]);
 
   const stepBalance = (accId: string, fallbackBalance: number, delta: number) => {
+    dirtyIdsRef.current.add(accId);
     setBalances((prev) => {
       const parsed = parseFloat(prev[accId]);
       const base = Number.isFinite(parsed) ? parsed : fallbackBalance;
@@ -74,27 +107,30 @@ export function SyncBalancesModal({ isOpen, onClose }: SyncBalancesModalProps) {
   };
 
   const pendingAdjustments = useMemo(() => {
-    const list: { accountId: string; delta: number }[] = [];
+    const list: { accountId: string; newBalance: number; delta: number }[] = [];
     for (const acc of orderedAccounts) {
       const raw = balances[acc.id];
       if (raw === undefined || raw.trim() === '') continue;
       const newBalance = parseFloat(raw);
       if (!Number.isFinite(newBalance)) continue;
-      const delta = Math.round((newBalance - acc.balance) * 100) / 100;
-      if (Math.abs(delta) > 0.001) {
-        list.push({ accountId: acc.id, delta });
+      const newCents = Math.round(newBalance * 100);
+      const oldCents = Math.round(acc.balance * 100);
+      const deltaCents = newCents - oldCents;
+      if (deltaCents !== 0) {
+        list.push({
+          accountId: acc.id,
+          newBalance: newCents / 100,
+          delta: deltaCents / 100,
+        });
       }
     }
     return list;
   }, [orderedAccounts, balances]);
 
-  const totalNetDelta = useMemo(
-    () =>
-      Math.round(
-        pendingAdjustments.reduce((sum, item) => sum + item.delta, 0) * 100,
-      ) / 100,
-    [pendingAdjustments],
-  );
+  const totalNetDelta = useMemo(() => {
+    const totalCents = pendingAdjustments.reduce((sum, item) => sum + Math.round(item.delta * 100), 0);
+    return totalCents / 100;
+  }, [pendingAdjustments]);
 
   const hasChanges = pendingAdjustments.length > 0;
   const hasBlankInput = useMemo(
@@ -110,47 +146,27 @@ export function SyncBalancesModal({ isOpen, onClose }: SyncBalancesModalProps) {
     if (isSubmitting || !hasChanges) return;
 
     setIsSubmitting(true);
-    let syncedCount = 0;
-    const totalToSync = pendingAdjustments.length;
     const memo = notes.trim() || 'Quick sync';
+    const effectiveDateStr = syncDate && syncDate <= todayStr ? syncDate : todayStr;
 
     try {
-      const nowIso = dateInputToIso(format(new Date(), 'yyyy-MM-dd'));
-      for (const item of pendingAdjustments) {
-        await addTransaction(
-          {
-            accountId: item.accountId,
-            type: 'adjustment',
-            amount: item.delta,
-            date: nowIso,
-            notes: memo,
-          },
-          { skipGoalsEval: true },
-        );
-        syncedCount++;
-      }
+      const { updatedCount } = await syncAccountBalancesBatch(
+        pendingAdjustments.map((item) => ({
+          accountId: item.accountId,
+          newBalance: item.newBalance,
+        })),
+        dateInputToIso(effectiveDateStr),
+        memo,
+      );
 
-      if (syncedCount > 0) {
-        toast.success(formatMessage('syncModal.syncedToast', { count: syncedCount }));
+      if (updatedCount > 0) {
+        toast.success(formatMessage('syncModal.syncedToast', { count: updatedCount }));
       }
       onClose();
     } catch (err) {
       console.error('Quick sync failed:', err);
-      if (syncedCount > 0) {
-        toast.error(
-          formatMessage('syncModal.partialSyncError', {
-            synced: syncedCount,
-            total: totalToSync,
-            count: syncedCount,
-          }),
-        );
-      } else {
-        toast.error(t.syncModal.syncErrorToast);
-      }
+      toast.error(t.syncModal.syncErrorToast);
     } finally {
-      if (syncedCount > 0) {
-        useGoalsStore.getState().evaluateActiveGoals().catch(console.error);
-      }
       setIsSubmitting(false);
     }
   };
@@ -158,8 +174,10 @@ export function SyncBalancesModal({ isOpen, onClose }: SyncBalancesModalProps) {
   const renderAccountRow = (acc: (typeof accounts)[number]) => {
     const currentVal = balances[acc.id] ?? '';
     const parsedVal = currentVal.trim() === '' ? NaN : parseFloat(currentVal);
-    const diff = Number.isFinite(parsedVal) ? parsedVal - acc.balance : 0;
-    const diffNum = Math.round(diff * 100) / 100;
+    const diffCents = Number.isFinite(parsedVal)
+      ? Math.round(parsedVal * 100) - Math.round(acc.balance * 100)
+      : 0;
+    const diffNum = diffCents / 100;
     const accCurrency = acc.currency || defaultCurrency;
 
     return (
@@ -173,7 +191,7 @@ export function SyncBalancesModal({ isOpen, onClose }: SyncBalancesModalProps) {
 
         <div className={localStyles.inputWrap}>
           <span className={localStyles.currencySymbol}>
-            {accCurrency === 'USD' ? '$' : accCurrency === 'EUR' ? '€' : '£'}
+            {getCurrencySymbol(accCurrency)}
           </span>
           <input
             type="number"
@@ -181,9 +199,10 @@ export function SyncBalancesModal({ isOpen, onClose }: SyncBalancesModalProps) {
             disabled={isSubmitting}
             className={localStyles.balanceInput}
             value={currentVal}
-            onChange={(e) =>
-              setBalances((prev) => ({ ...prev, [acc.id]: e.target.value }))
-            }
+            onChange={(e) => {
+              dirtyIdsRef.current.add(acc.id);
+              setBalances((prev) => ({ ...prev, [acc.id]: e.target.value }));
+            }}
             placeholder="0.00"
           />
           <div className={localStyles.stepperCol}>
@@ -257,6 +276,21 @@ export function SyncBalancesModal({ isOpen, onClose }: SyncBalancesModalProps) {
             {hasBlankInput && (
               <span className={localStyles.blankHint}>{t.syncModal.blankZeroHint}</span>
             )}
+            <div className={localStyles.dateRow}>
+              <label htmlFor="sync-date-input" className={localStyles.dateLabel}>
+                {t.syncModal.dateLabel}
+              </label>
+              <input
+                id="sync-date-input"
+                type="date"
+                max={todayStr}
+                value={syncDate}
+                disabled={isSubmitting}
+                onChange={(e) => setSyncDate(e.target.value || todayStr)}
+                className={localStyles.dateInput}
+              />
+            </div>
+            <span className={localStyles.blankHint}>{t.syncModal.backdateHint}</span>
             <input
               type="text"
               maxLength={500}

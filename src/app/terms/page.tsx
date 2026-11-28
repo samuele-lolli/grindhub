@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { ArrowLeft, Globe } from 'lucide-react';
 import { useI18n } from '@/i18n';
 import { useSettingsStore } from '@/stores/settings-store';
+import { LEGAL_CONFIG, hasConfiguredControllerIdentity } from '@/lib/legal-config';
 import styles from '../legal.module.css';
 
 /**
@@ -17,6 +18,7 @@ export default function TermsOfServicePage() {
   const { locale, setLocale } = useI18n();
   const setLocalSettingsOnly = useSettingsStore((s) => s.setLocalSettingsOnly);
   const isIt = locale === 'it';
+  const hasIdentity = hasConfiguredControllerIdentity();
 
   const toggleLocale = () => {
     const next = isIt ? 'en' : 'it';
@@ -54,12 +56,22 @@ export default function TermsOfServicePage() {
               Ti invitiamo a leggere attentamente i presenti Termini di Servizio (&quot;Termini&quot;) prima di accedere o utilizzare la piattaforma <strong>GrindHub</strong>. Creando un account o utilizzando il servizio, accetti integralmente i presenti Termini.
             </p>
 
-            <h2>1. Natura del Servizio, Esclusione Gioco d&apos;Azzardo e Nessuna Consulenza Fiscale/Finanziaria</h2>
+            <h2>1. Natura del Servizio, Esclusione Gioco d&apos;Azzardo, Nessuna Consulenza Fiscale &amp; Prestatore</h2>
             <p>
-              GrindHub è esclusivamente un software di contabilità personale, tracciamento statistico, gestione bankroll multi-conto e community per giocatori di poker sportivo (MTT). GrindHub <strong>NON è un operatore di gioco d&apos;azzardo</strong>, non offre giochi a soldi veri, non accetta scommesse, non funge da intermediario finanziario o di staking e non detiene né trasferisce fondi reali degli utenti.
+              <strong>Prestatore del Servizio (Art. 7 D.Lgs. 70/2003):</strong>{' '}
+              {hasIdentity
+                ? `${LEGAL_CONFIG.controllerName} — ${LEGAL_CONFIG.controllerAddress}${LEGAL_CONFIG.controllerTaxId ? ` — P.IVA/C.F. ${LEGAL_CONFIG.controllerTaxId}` : ''}${LEGAL_CONFIG.controllerPec ? ` — PEC ${LEGAL_CONFIG.controllerPec}` : ''}`
+                : 'Gestore indipendente della piattaforma GrindHub (Italia, UE — configurare NEXT_PUBLIC_LEGAL_CONTROLLER_* prima del lancio commerciale)'}{' '}
+              — Contatto: <a href={`mailto:${LEGAL_CONFIG.privacyEmail}`}>{LEGAL_CONFIG.privacyEmail}</a>.
             </p>
             <p>
-              <strong>Nessuna Consulenza Fiscale, Contabile, Legale o Finanziaria:</strong> i report, i grafici, i calcoli di profitto/ROI e le esportazioni CSV/JSON di GrindHub hanno scopo puramente informativo e personale e <strong>non costituiscono contabilità fiscale ufficiale, consulenza tributaria, legale o finanziaria</strong>. Resti l&apos;unico responsabile delle tue dichiarazioni fiscali e del rispetto delle normative locali sul poker e sulla tassazione applicabili nella tua giurisdizione.
+              GrindHub è esclusivamente un software personale di contabilità, tracciamento statistico e gestione bankroll per giocatori di poker sportivo (MTT). GrindHub <strong>NON è un operatore di gioco d&apos;azzardo</strong>, non offre giochi a soldi veri, non accetta scommesse, non funge da intermediario finanziario o di staking e non promuove né verifica la licenza (es. ADM in Italia) delle poker room elencate come semplici etichette contabili (conforme al divieto di pubblicità del gioco ex Art. 9 D.L. 87/2018).
+            </p>
+            <p>
+              <strong>Nessuna Consulenza Fiscale o Finanziaria (IRPEF / ADM / Cambi FX):</strong> i report, i grafici, il valore &quot;Net Worth&quot; e le esportazioni CSV/JSON hanno finalità puramente personali e <strong>non sostituiscono scritture contabili né consulenza fiscale/tributaria</strong>. GrindHub non applica tassi di cambio storici BCE e non distingue automaticamente il trattamento fiscale tra vincite su operatori con concessione <strong>ADM</strong> e piattaforme estere/extra-UE (eventualmente soggette a dichiarazione IRPEF quadro RL / monitoraggio RW). Resti l&apos;unico responsabile dei tuoi adempimenti fiscali.
+            </p>
+            <p>
+              <strong>Gioco Responsabile (18+):</strong> se tu o qualcuno che conosci ha difficoltà nel gestire il gioco, puoi contattare gratuitamente in Italia il <em>Telefono Verde Nazionale ISS (TVNGA)</em> al numero <strong>800 558822</strong> o consultare servizi di supporto come Gambling Therapy.
             </p>
 
             <h2>2. Requisito di Età (18+) e Sicurezza dell&apos;Account</h2>
@@ -77,7 +89,7 @@ export default function TermsOfServicePage() {
               Le sezioni Social Feed, Leaderboard e Profili Pubblici consentono la condivisione volontaria dei risultati secondo le tue impostazioni di privacy (le metriche monetarie sono nascoste per impostazione predefinita). È severamente vietato pubblicare contenuti illegali, diffamatori, offensivi, molesti, spam, violazioni di diritti di terzi o dichiarazioni fraudolente. Resti l&apos;unico responsabile dei contenuti che pubblichi.
             </p>
             <p>
-              Pubblicando contenuti pubblici su GrindHub, concedi al gestore della piattaforma una licenza limitata, non esclusiva, gratuita e revocabile per ospitare, elaborare e mostrare tali contenuti esclusivamente ai fini del funzionamento della piattaforma; tale licenza cessa automaticamente con l&apos;eliminazione del contenuto o dell&apos;account. Ai sensi dell&apos;Art. 16 del Regolamento (UE) 2022/2065 (<strong>Digital Services Act</strong>), puoi segnalare contenuti illeciti o abusi scrivendo a <a href="mailto:privacy@grindhub.app">privacy@grindhub.app</a> con i dettagli del contenuto da esaminare.
+              Pubblicando contenuti pubblici su GrindHub, concedi al gestore della piattaforma una licenza limitata, non esclusiva, gratuita e revocabile per ospitare, elaborare e mostrare tali contenuti esclusivamente ai fini del funzionamento della piattaforma; tale licenza cessa automaticamente con l&apos;eliminazione del contenuto o dell&apos;account. Ai sensi dell&apos;Art. 16 del Regolamento (UE) 2022/2065 (<strong>Digital Services Act</strong>), puoi segnalare contenuti illeciti, spam o utenti direttamente <strong>in-app tramite il pulsante &quot;Segnala&quot;</strong> su post, commenti e profili (nonché bloccare altri utenti) oppure scrivendo a <a href={`mailto:${LEGAL_CONFIG.privacyEmail}`}>{LEGAL_CONFIG.privacyEmail}</a>.
             </p>
 
             <h2>5. Proprietà Intellettuale e Divieto di Abusi Tecnici</h2>
@@ -90,7 +102,7 @@ export default function TermsOfServicePage() {
               Mantieni il 100% della proprietà dei dati che registri su GrindHub. Puoi esportare in ogni momento il registro completo (inclusi dati social) in CSV o JSON da <strong>Impostazioni &gt; Generali &amp; Dati</strong> ed eliminare in modo irreversibile il tuo account da <strong>Impostazioni &gt; Privacy &gt; Zona Pericolosa</strong> digitando <code>ELIMINA</code>.
             </p>
             <p>
-              GrindHub si riserva il diritto di aggiornare, modificare o interrompere funzionalità del servizio, aggiornare i presenti Termini (pubblicando la nuova data di aggiornamento) e rimuovere contenuti non conformi o sospendere/terminare gli account responsabili di violazioni dei Termini o abusi tecnici.
+              GrindHub potrà aggiornare o modificare le funzionalità del servizio o i presenti Termini per <strong>giustificato motivo</strong> (es. adeguamento normativo, sicurezza o manutenzione evolutiva), pubblicando la nuova data di aggiornamento e lasciando sempre all&apos;utente la facoltà di esportare i propri dati e chiudere l&apos;account gratuitamente. Contenuti o account responsabili di violazioni dei Termini o abusi tecnici potranno essere rimossi o sospesi previa motivazione (Art. 17 DSA).
             </p>
 
             <h2>7. Esclusione di Garanzie e Limitazione di Responsabilità</h2>
@@ -101,9 +113,9 @@ export default function TermsOfServicePage() {
               Nulla nei presenti Termini esclude o limita la responsabilità del gestore per <strong>dolo o colpa grave</strong> (Art. 1229 del Codice Civile italiano) né alcun altro diritto inderogabile riconosciuto ai consumatori ai sensi della Direttiva 93/13/CEE e della normativa europea applicabile.
             </p>
 
-            <h2>8. Legge Applicabile, Foro Competente, Salvaguardia e Contatti</h2>
+            <h2>8. Legge Applicabile, Foro del Consumatore, Salvaguardia e Contatti</h2>
             <p>
-              I presenti Termini sono regolati dalla <strong>legge italiana</strong>, fatti salvi in ogni caso i diritti inderogabili di protezione del consumatore previsti dalla legge del Paese di residenza abituale dell&apos;utente nell&apos;Unione Europea (Regolamento (CE) n. 593/2008 &quot;Roma I&quot;). Qualora una disposizione dei presenti Termini fosse ritenuta invalida o inapplicabile, le restanti disposizioni rimarranno pienamente valide ed efficaci. Per comunicazioni legali o segnalazioni, scrivi a <a href="mailto:privacy@grindhub.app">privacy@grindhub.app</a>.
+              I presenti Termini sono regolati dalla <strong>legge italiana</strong>, fatti salvi in ogni caso i diritti inderogabili di protezione del consumatore previsti dalla legge del Paese di residenza abituale nell&apos;Unione Europea (Regolamento (CE) n. 593/2008 &quot;Roma I&quot;) e la competenza territoriale inderogabile del <strong>Foro del Consumatore</strong> ex Art. 66-bis del D.Lgs. 206/2005 (Codice del Consumo). Qualora una disposizione dei presenti Termini fosse ritenuta invalida o inapplicabile, le restanti disposizioni rimarranno pienamente valide ed efficaci. Per comunicazioni legali o segnalazioni, scrivi a <a href={`mailto:${LEGAL_CONFIG.privacyEmail}`}>{LEGAL_CONFIG.privacyEmail}</a>.
             </p>
 
             <div className={styles.footerLinks}>
@@ -117,12 +129,22 @@ export default function TermsOfServicePage() {
               Please read these Terms of Service (&quot;Terms&quot;) carefully before accessing or using the <strong>GrindHub</strong> platform. By creating an account or using the service, you agree to be bound by these Terms.
             </p>
 
-            <h2>1. Nature of the Service, Non-Gambling &amp; No Tax/Financial Advice Disclaimer</h2>
+            <h2>1. Nature of the Service, Non-Gambling, No Tax Advice &amp; Operator Identity</h2>
             <p>
-              GrindHub is strictly a personal accounting, statistical telemetry, multi-account bankroll ledger, and community software tool for tournament poker players (MTT). GrindHub <strong>is NOT a gambling operator</strong>, does not offer real-money games, does not accept wagers, does not provide financial or staking brokerage services, and never holds or transfers user funds.
+              <strong>Service Provider (Italian D.Lgs. 70/2003 Art. 7):</strong>{' '}
+              {hasIdentity
+                ? `${LEGAL_CONFIG.controllerName} — ${LEGAL_CONFIG.controllerAddress}${LEGAL_CONFIG.controllerTaxId ? ` — VAT/Tax ID ${LEGAL_CONFIG.controllerTaxId}` : ''}${LEGAL_CONFIG.controllerPec ? ` — PEC ${LEGAL_CONFIG.controllerPec}` : ''}`
+                : 'Independent Operator of GrindHub (Italy, EU — configure NEXT_PUBLIC_LEGAL_CONTROLLER_* before public commercial launch)'}{' '}
+              — Contact: <a href={`mailto:${LEGAL_CONFIG.privacyEmail}`}>{LEGAL_CONFIG.privacyEmail}</a>.
             </p>
             <p>
-              <strong>No Tax, Accounting, Legal, or Financial Advice:</strong> All charts, profit/ROI calculations, bankroll summaries, and CSV/JSON exports are provided solely for personal tracking and informational purposes and <strong>do not constitute official tax accounting, tax advice, legal advice, or financial advice</strong>. You remain solely responsible for your own tax filings and compliance with local gambling and tax laws in your jurisdiction.
+              GrindHub is strictly a personal accounting, statistical telemetry, multi-account bankroll ledger, and community software tool for tournament poker players (MTT). GrindHub <strong>is NOT a gambling operator</strong>, does not offer real-money games, does not accept wagers, does not provide financial or staking brokerage services, never holds or transfers user funds, and neither endorses nor verifies the local licensing status (e.g., ADM in Italy) of the neutral poker-room labels available for personal accounting (compliant with Italian D.L. 87/2018 Art. 9 advertising restrictions).
+            </p>
+            <p>
+              <strong>No Tax, Accounting, Legal, or Financial Advice:</strong> All charts, profit/ROI calculations, &quot;Net Worth&quot; totals, and CSV/JSON exports are provided solely for personal tracking and <strong>do not constitute official tax accounting, tax advice, legal advice, or financial advice</strong>. GrindHub does not apply historical ECB FX conversion rates and does not distinguish local tax regimes (such as ADM-licensed vs. foreign operators under Italian IRPEF RL/RW reporting rules). You remain solely responsible for your own tax filings and compliance.
+            </p>
+            <p>
+              <strong>Responsible Gaming (18+):</strong> If you or someone you know needs gambling support, free confidential help is available (e.g., Gambling Therapy or in Italy the <em>Telefono Verde Nazionale ISS</em> at <strong>800 558822</strong>).
             </p>
 
             <h2>2. Age Requirement (18+) &amp; Account Security</h2>
@@ -140,7 +162,7 @@ export default function TermsOfServicePage() {
               Social Feed posts, comments, leaderboards, and public player cards are subject to your privacy settings (monetary metrics default to private). You agree not to post unlawful, abusive, harassing, defamatory, infringing, spam, or knowingly fabricated content, and you remain solely responsible for all content you publish.
             </p>
             <p>
-              By publishing public content on GrindHub, you grant the platform operator a limited, non-exclusive, royalty-free, revocable license to host, process, and display that content solely to operate the service; this license terminates automatically when you delete the content or your account. In accordance with Article 16 of Regulation (EU) 2022/2065 (<strong>EU Digital Services Act</strong>), you may report unlawful or abusive content by emailing <a href="mailto:privacy@grindhub.app">privacy@grindhub.app</a> with details of the item to review.
+              By publishing public content on GrindHub, you grant the platform operator a limited, non-exclusive, royalty-free, revocable license to host, process, and display that content solely to operate the service; this license terminates automatically when you delete the content or your account. In accordance with Article 16 of Regulation (EU) 2022/2065 (<strong>EU Digital Services Act</strong>), you can report unlawful content, scams, or abusive behavior directly <strong>in-app using the &quot;Report&quot; button</strong> on posts, comments, and profiles (and block users anytime), or by emailing <a href={`mailto:${LEGAL_CONFIG.privacyEmail}`}>{LEGAL_CONFIG.privacyEmail}</a>.
             </p>
 
             <h2>5. Intellectual Property &amp; Prohibited Technical Abuse</h2>
@@ -153,7 +175,7 @@ export default function TermsOfServicePage() {
               You retain full ownership of all data you record on GrindHub. You may export your complete session log, bankroll ledger, goals, and social data in CSV or JSON format at any time via <strong>Settings &gt; General &amp; Data</strong>, and permanently erase your account via <strong>Settings &gt; Privacy &gt; Danger Zone</strong> by typing <code>DELETE</code>.
             </p>
             <p>
-              We reserve the right to update, modify, or discontinue features, revise these Terms (updating the effective date above), and remove violating content or suspend/terminate accounts engaging in abuse or breaching these Terms.
+              We may update service features or revise these Terms for <strong>justified reasons</strong> (e.g., legal compliance, security hardening, or product maintenance), updating the effective date above while preserving your right to export your data and close your account free of charge. Violating content or accounts engaging in technical abuse may be removed or suspended with a statement of reasons (EU DSA Art. 17).
             </p>
 
             <h2>7. Disclaimer of Warranties &amp; Limitation of Liability</h2>
@@ -164,9 +186,9 @@ export default function TermsOfServicePage() {
               Nothing in these Terms excludes or limits liability for <strong>willful misconduct (<em>dolo</em>) or gross negligence (<em>colpa grave</em>)</strong> under Article 1229 of the Italian Civil Code, nor any non-excludable statutory consumer rights under EU Directive 93/13/EEC and applicable European Union law.
             </p>
 
-            <h2>8. Governing Law, Jurisdiction, Severability &amp; Contact</h2>
+            <h2>8. Governing Law, Consumer Jurisdiction, Severability &amp; Contact</h2>
             <p>
-              These Terms are governed by the <strong>laws of Italy</strong>, without prejudice to mandatory consumer protection provisions of your country of habitual residence within the European Union (Regulation (EC) No 593/2008 &quot;Rome I&quot;). If any provision of these Terms is held invalid or unenforceable, the remaining provisions shall remain in full force and effect. For legal notices or abuse reports, contact <a href="mailto:privacy@grindhub.app">privacy@grindhub.app</a>.
+              These Terms are governed by the <strong>laws of Italy</strong>, without prejudice to mandatory consumer protection provisions of your country of habitual residence within the European Union (Regulation (EC) No 593/2008 &quot;Rome I&quot;) and mandatory consumer venue rules (Article 66-bis of Italian Legislative Decree 206/2005). If any provision of these Terms is held invalid or unenforceable, the remaining provisions shall remain in full force and effect. For legal notices or abuse reports, contact <a href={`mailto:${LEGAL_CONFIG.privacyEmail}`}>{LEGAL_CONFIG.privacyEmail}</a>.
             </p>
 
             <div className={styles.footerLinks}>

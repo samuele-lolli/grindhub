@@ -31,13 +31,17 @@ export function DemoModeOverlay() {
   const isDemoActive = profile?.demoStatus === 'active';
 
   useEffect(() => {
-    if (!isDemoActive || !profile?.id) return;
+    if (!isDemoActive || !profile?.id || typeof window === 'undefined') return;
     const storageKey = `grindhub_demo_welcome_seen_${profile.id}`;
-    const alreadySeen = sessionStorage.getItem(storageKey);
-    if (!alreadySeen) {
-      // eslint-disable-next-line react-hooks/set-state-in-effect
-      setShowWelcomeModal(true);
-      sessionStorage.setItem(storageKey, '1');
+    try {
+      const alreadySeen = window.localStorage.getItem(storageKey);
+      if (!alreadySeen) {
+        // eslint-disable-next-line react-hooks/set-state-in-effect
+        setShowWelcomeModal(true);
+        window.localStorage.setItem(storageKey, '1');
+      }
+    } catch {
+      // Ignore private browsing storage errors
     }
   }, [isDemoActive, profile?.id]);
 
@@ -117,12 +121,18 @@ export function DemoModeOverlay() {
                 aria-label={t.common.closeModal}
                 style={{
                   position: 'absolute',
-                  top: '16px',
-                  right: '16px',
+                  top: '12px',
+                  right: '12px',
+                  minWidth: '44px',
+                  minHeight: '44px',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
                   background: 'transparent',
                   border: 'none',
                   color: 'var(--text-muted)',
                   cursor: 'pointer',
+                  borderRadius: '8px',
                 }}
               >
                 <X size={20} />

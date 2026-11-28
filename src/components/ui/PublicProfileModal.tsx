@@ -2,9 +2,23 @@
 
 import React, { useEffect, useCallback, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { X, CalendarDays, Gamepad2, Layers, Monitor, Trophy, UserPlus, UserCheck, Flame, Calendar } from 'lucide-react';
+import {
+  X,
+  CalendarDays,
+  Gamepad2,
+  Layers,
+  Monitor,
+  Trophy,
+  UserPlus,
+  UserCheck,
+  Flame,
+  Calendar,
+  Ban,
+  Flag,
+} from 'lucide-react';
 import { Avatar } from '@/components/ui/Avatar';
 import { formatCurrency, formatNumber, formatPercent, formatDate, platformLabels } from '@/lib/utils';
+import { socialService } from '@/lib/services/social-service';
 import { useSettingsStore } from '@/stores/settings-store';
 import { useSocialStore } from '@/stores/social-store';
 import { useProfileStore } from '@/stores/profile-store';
@@ -12,7 +26,7 @@ import { useToast } from '@/components/ui/Toast';
 import { useI18n } from '@/i18n';
 import { ACHIEVEMENT_DEFINITIONS } from '@/stores/goals-store';
 import styles from './PublicProfileModal.module.css';
-import type { PlayerProfile, PlayerStats, Currency } from '@/types';
+import type { PlayerProfile, PlayerStats, Currency, ReportReason } from '@/types';
 
 interface PublicProfileModalProps {
   selectedProfile: { profile: PlayerProfile; stats: Partial<PlayerStats> | null };
@@ -30,10 +44,38 @@ export function PublicProfileModal({ selectedProfile, onClose }: PublicProfileMo
   const following = useSocialStore((s) => Boolean(targetId && s.following.includes(targetId)));
   const follow = useSocialStore((s) => s.followUser);
   const unfollow = useSocialStore((s) => s.unfollowUser);
+  const blockUser = useSocialStore((s) => s.blockUser);
+  const reportContent = useSocialStore((s) => s.reportContent);
 
   const [isUpdatingFollow, setIsUpdatingFollow] = useState(false);
+  const [followCounts, setFollowCounts] = useState<{ followers: number; following: number } | null>(
+    null,
+  );
+  const [showReportForm, setShowReportForm] = useState(false);
+  const [reportReason, setReportReason] = useState<ReportReason>('spam');
+  const [reportDetails, setReportDetails] = useState('');
+  const [isSubmittingMod, setIsSubmittingMod] = useState(false);
 
   const isMe = myProfile?.id === targetId;
+
+  useEffect(() => {
+    if (!targetId) return;
+    let cancelled = false;
+    void socialService
+      .fetchFollowSummary(targetId)
+      .then((summary) => {
+        if (!cancelled) {
+          setFollowCounts({
+            followers: summary.followersCount,
+            following: summary.followingCount,
+          });
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [targetId]);
 
   // Escape key & scroll lock
   useEffect(() => {
@@ -142,9 +184,157 @@ export function PublicProfileModal({ selectedProfile, onClose }: PublicProfileMo
             </div>
             <span className={styles.profileModalUser}>
               @{profile.username} • {profile.country || t.profile.globalCountry}
+              {followCounts !== null
+                ? ` · ${followCounts.followers} ${t.profile.followers} · ${followCounts.following} ${t.profile.following}`
+                : ''}
             </span>
+            {!isMe && targetId && (
+              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', marginTop: '8px' }}>
+                <button
+                  type="button"
+                  disabled={isSubmittingMod}
+                  onClick={() => setShowReportForm((v) => !v)}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '4px',
+                    padding: '4px 10px',
+                    minHeight: '32px',
+                    borderRadius: 'var(--radius-sm)',
+                    fontSize: '12px',
+                    background: 'var(--bg-glass)',
+                    border: '1px solid var(--border-primary)',
+                    color: 'var(--text-secondary)',
+                    cursor: 'pointer',
+                  }}
+                >
+                  <Flag size={12} /> {t.social.reportBtn}
+                </button>
+                <button
+                  type="button"
+                  disabled={isSubmittingMod}
+                  onClick={async () => {
+                    if (!window.confirm(t.social.confirmBlockUser)) return;
+                    setIsSubmittingMod(true);
+                    try {
+                      await blockUser(targetId);
+                      toast.success(t.social.blockedToast);
+                      onClose();
+                    } catch {
+                      toast.error(t.social.blockErrorToast);
+                    } finally {
+                      setIsSubmittingMod(false);
+                    }
+                  }}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '4px',
+                    padding: '4px 10px',
+                    minHeight: '32px',
+                    borderRadius: 'var(--radius-sm)',
+                    fontSize: '12px',
+                    background: 'rgba(239, 68, 68, 0.08)',
+                    border: '1px solid rgba(239, 68, 68, 0.3)',
+                    color: 'var(--accent-red)',
+                    cursor: 'pointer',
+                  }}
+                >
+                  <Ban size={12} /> {t.social.blockBtn}
+                </button>
+              </div>
+            )}
           </div>
         </div>
+
+        {showReportForm && !isMe && targetId && (
+          <div
+            style={{
+              marginBottom: '14px',
+              padding: '12px',
+              borderRadius: 'var(--radius-md)',
+              background: 'var(--bg-tertiary)',
+              border: '1px solid var(--border-primary)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '8px',
+            }}
+          >
+            <label style={{ fontSize: '12px', fontWeight: 600, color: 'var(--text-secondary)' }}>
+              {t.social.reportModalTitle} — {t.social.reportReasonLabel}
+            </label>
+            <select
+              value={reportReason}
+              onChange={(e) => setReportReason(e.target.value as ReportReason)}
+              style={{ padding: '8px 10px', fontSize: '14px' }}
+            >
+              {(Object.keys(t.social.reportReasons) as ReportReason[]).map((r) => (
+                <option key={r} value={r}>
+                  {t.social.reportReasons[r]}
+                </option>
+              ))}
+            </select>
+            <textarea
+              maxLength={500}
+              rows={2}
+              value={reportDetails}
+              onChange={(e) => setReportDetails(e.target.value)}
+              placeholder={t.social.reportDetailsPlaceholder}
+              style={{ padding: '8px 10px', fontSize: '14px' }}
+            />
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
+              <button
+                type="button"
+                onClick={() => setShowReportForm(false)}
+                style={{
+                  padding: '6px 12px',
+                  borderRadius: 'var(--radius-sm)',
+                  fontSize: '12px',
+                  background: 'transparent',
+                  border: '1px solid var(--border-primary)',
+                  color: 'var(--text-secondary)',
+                  cursor: 'pointer',
+                }}
+              >
+                {t.common.cancel}
+              </button>
+              <button
+                type="button"
+                disabled={isSubmittingMod}
+                onClick={async () => {
+                  setIsSubmittingMod(true);
+                  try {
+                    await reportContent({
+                      targetType: 'user',
+                      targetUserId: targetId,
+                      reason: reportReason,
+                      details: reportDetails,
+                    });
+                    toast.success(t.social.reportSuccessToast);
+                    setShowReportForm(false);
+                    setReportDetails('');
+                  } catch {
+                    toast.error(t.social.reportErrorToast);
+                  } finally {
+                    setIsSubmittingMod(false);
+                  }
+                }}
+                style={{
+                  padding: '6px 12px',
+                  borderRadius: 'var(--radius-sm)',
+                  fontSize: '12px',
+                  fontWeight: 600,
+                  background: 'var(--accent-blue)',
+                  border: 'none',
+                  color: '#fff',
+                  cursor: 'pointer',
+                }}
+              >
+                {t.social.submitReportBtn}
+              </button>
+            </div>
+          </div>
+        )}
 
         {profile.bio && <div className={styles.profileModalBio}>{profile.bio}</div>}
 

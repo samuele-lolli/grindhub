@@ -37,6 +37,7 @@ import {
   getPlatformLabel,
   sortSessionsDesc,
   isoToDateInput,
+  sumAccountBalances,
 } from '@/lib/utils';
 import type { Goal } from '@/types';
 import styles from './page.module.css';
@@ -62,17 +63,8 @@ export default function DashboardPage() {
   );
 
   const stats = useMemo(() => getStats(sessions), [getStats, sessions]);
-  const totalBankroll = useMemo(
-    () =>
-      accounts
-        .filter((a) => a.category === 'poker_room')
-        .reduce((sum, a) => sum + a.balance, 0),
-    [accounts],
-  );
-  const totalNetWorth = useMemo(
-    () => accounts.reduce((sum, a) => sum + a.balance, 0),
-    [accounts],
-  );
+  const totalBankroll = useMemo(() => sumAccountBalances(accounts, true), [accounts]);
+  const totalNetWorth = useMemo(() => sumAccountBalances(accounts, false), [accounts]);
   const abiRatio = useMemo(
     () => (stats.avgBuyIn > 0 ? totalBankroll / stats.avgBuyIn : 0),
     [totalBankroll, stats.avgBuyIn],

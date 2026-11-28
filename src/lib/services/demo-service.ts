@@ -6,6 +6,7 @@ import { useBankrollStore } from '@/stores/bankroll-store';
 import { useGoalsStore } from '@/stores/goals-store';
 import { useProfileStore } from '@/stores/profile-store';
 import { useSocialStore } from '@/stores/social-store';
+import { emitCrossTabSync } from '@/lib/cross-tab-sync';
 import type { Locale } from '@/types';
 
 /**
@@ -44,17 +45,18 @@ export const demoService = {
       window.localStorage.removeItem('goals-storage');
       if (userId) {
         window.sessionStorage.removeItem(`grindhub_demo_welcome_seen_${userId}`);
+        window.localStorage.removeItem(`grindhub_demo_welcome_seen_${userId}`);
       }
     }
 
     useSessionStore.getState().setSessions([]);
     useBankrollStore.getState().setAccounts([]);
     useBankrollStore.getState().setTransactions([]);
-    useGoalsStore.getState().setGoals([]);
-    useGoalsStore.getState().setAchievements([]);
+    useGoalsStore.getState().resetGoalsRuntimeState();
 
     useSocialStore.setState((state) => ({
       feed: userId ? state.feed.filter((post) => post.authorId !== userId) : state.feed,
+      feedMode: 'global',
       following: [],
       followersCount: 0,
     }));
@@ -69,12 +71,15 @@ export const demoService = {
       });
     }
 
-    // Refresh public community leaderboard & discovery directory in background
+    emitCrossTabSync(userId, ['demo_cleared', 'sessions', 'bankroll', 'goals', 'social', 'profile']);
+
+    // Refresh public community feed, leaderboard & discovery directory in background
     void Promise.allSettled([
+      useSocialStore.getState().loadFeed(),
       socialService.fetchCommunityLeaderboard().then((entries) => {
         useSocialStore.getState().setLeaderboard(entries);
       }),
-      profileService.searchPlayers('').then((players) => {
+      profileService.searchPlayers('', userId).then((players) => {
         useProfileStore.getState().setPlayers(players);
       }),
     ]);

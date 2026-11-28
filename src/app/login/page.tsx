@@ -36,6 +36,8 @@ export default function LoginPage() {
   const { t, locale, setLocale } = useI18n();
   const updateSettings = useSettingsStore((s) => s.updateSettings);
   const [isLoading, setIsLoading] = useState(false);
+  const [acceptedLegal, setAcceptedLegal] = useState(false);
+  const [legalWarn, setLegalWarn] = useState(false);
 
   const toggleLocale = () => {
     const next = locale === 'it' ? 'en' : 'it';
@@ -44,8 +46,18 @@ export default function LoginPage() {
   };
 
   const handleGoogleLogin = async () => {
+    if (!acceptedLegal) {
+      setLegalWarn(true);
+      toast.error(t.login.legalRequiredErr);
+      return;
+    }
+
     try {
+      setLegalWarn(false);
       setIsLoading(true);
+      if (typeof window !== 'undefined') {
+        window.localStorage.setItem('grindhub-legal-accepted-at', new Date().toISOString());
+      }
       const { error } = await supabase.auth.signInWithOAuth({
         provider: 'google',
         options: {
@@ -55,7 +67,11 @@ export default function LoginPage() {
       if (error) throw error;
     } catch (err) {
       const e = err as Error;
-      toast.error(e.message || t.login.authErrorDefault);
+      toast.error(
+        process.env.NODE_ENV === 'production'
+          ? t.login.authErrorDefault
+          : e.message || t.login.authErrorDefault,
+      );
       setIsLoading(false);
     }
   };
@@ -83,6 +99,24 @@ export default function LoginPage() {
         <Suspense fallback={null}>
           <LoginErrorBanner />
         </Suspense>
+
+        <div className={`${styles.legalCheckRow} ${legalWarn ? styles.legalCheckRowWarn : ''}`}>
+          <input
+            id="accept-legal-checkbox"
+            type="checkbox"
+            checked={acceptedLegal}
+            onChange={(e) => {
+              setAcceptedLegal(e.target.checked);
+              if (e.target.checked) setLegalWarn(false);
+            }}
+            className={styles.legalCheckbox}
+          />
+          <label htmlFor="accept-legal-checkbox" className={styles.legalCheckLabel}>
+            {t.login.legalCheckboxLabel}{' '}
+            <Link href="/terms">{t.login.termsLink}</Link> {t.login.andWord}{' '}
+            <Link href="/privacy">{t.login.privacyLink}</Link>.
+          </label>
+        </div>
 
         <div className={styles.buttons}>
           <button
@@ -124,9 +158,7 @@ export default function LoginPage() {
         </div>
 
         <div className={styles.legal}>
-          {t.login.legalPrefix}{' '}
-          <Link href="/terms">{t.login.termsLink}</Link> {t.login.andWord}{' '}
-          <Link href="/privacy">{t.login.privacyLink}</Link>.
+          {t.login.responsibleGaming}
         </div>
       </div>
 

@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120" role="img" aria-label="100">
+  <defs><linearGradient id="g_deepstacksvg" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#22c55e"/><stop offset="100%" stop-color="#14532d"/></linearGradient></defs>
+  <rect width="120" height="120" rx="28" fill="#14532d"/>
+  <circle cx="60" cy="60" r="48" fill="url(#g_deepstacksvg)" fill-opacity="0.35" stroke="#bbf7d0" stroke-width="2.5" stroke-opacity="0.7"/>
+  <text x="60" y="67" text-anchor="middle" font-family="system-ui,-apple-system,sans-serif" font-size="44" font-weight="800" fill="#bbf7d0">◆</text>
+  <text x="60" y="100" text-anchor="middle" font-family="ui-monospace,monospace" font-size="13" font-weight="700" fill="#e2e8f0" fill-opacity="0.88">100</text>
+</svg>

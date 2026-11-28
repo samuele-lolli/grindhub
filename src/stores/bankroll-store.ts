@@ -6,6 +6,8 @@
 import { create } from 'zustand';
 import type { BankrollAccount, BankrollTransaction, Currency } from '@/types';
 import { bankrollService, type CreateAccountInput } from '@/lib/services/bankroll-service';
+import { sumAccountBalances } from '@/lib/utils';
+import { emitCrossTabSync } from '@/lib/cross-tab-sync';
 import { useProfileStore } from './profile-store';
 import { useGoalsStore } from './goals-store';
 
@@ -40,6 +42,12 @@ interface BankrollActions {
     notes?: string,
     date?: string,
   ) => Promise<void>;
+
+  syncAccountBalancesBatch: (
+    entries: Array<{ accountId: string; newBalance: number }>,
+    dateIso: string,
+    notes?: string,
+  ) => Promise<{ updatedCount: number }>;
 
   /** Synchronous ledger state sync used by `useSessionStore` after atomic session RPCs. */
   applySessionLedgerUpdate: (payload: SessionLedgerUpdatePayload) => void;
@@ -89,6 +97,7 @@ export const useBankrollStore = create<BankrollStore>()((set, get) => ({
       if (initialTransaction) {
         useGoalsStore.getState().evaluateActiveGoals().catch(console.error);
       }
+      emitCrossTabSync(userId, ['bankroll', 'goals']);
 
       return newAcc;
     } catch (error) {
@@ -115,6 +124,7 @@ export const useBankrollStore = create<BankrollStore>()((set, get) => ({
           .map((t) => (decoupledSet.has(t.id) ? { ...t, transferGroupId: undefined } : t)),
       }));
       useGoalsStore.getState().evaluateActiveGoals().catch(console.error);
+      emitCrossTabSync(userId, ['bankroll', 'goals']);
     } catch (error) {
       console.error('Failed to delete bankroll account:', error);
       throw error;
@@ -140,6 +150,7 @@ export const useBankrollStore = create<BankrollStore>()((set, get) => ({
           displayCurrency: currency,
         });
       }
+      emitCrossTabSync(userId, ['bankroll', 'profile']);
     } catch (error) {
       console.error('Failed to sync account currencies:', error);
       throw error;
@@ -168,6 +179,9 @@ export const useBankrollStore = create<BankrollStore>()((set, get) => ({
 
       if (!options?.skipGoalsEval) {
         useGoalsStore.getState().evaluateActiveGoals().catch(console.error);
+        emitCrossTabSync(userId, ['bankroll', 'goals']);
+      } else {
+        emitCrossTabSync(userId, ['bankroll']);
       }
     } catch (error) {
       console.error('Failed to add transaction:', error);
@@ -205,6 +219,9 @@ export const useBankrollStore = create<BankrollStore>()((set, get) => ({
 
       if (!options?.skipGoalsEval) {
         useGoalsStore.getState().evaluateActiveGoals().catch(console.error);
+        emitCrossTabSync(userId, ['bankroll', 'goals']);
+      } else {
+        emitCrossTabSync(userId, ['bankroll']);
       }
     } catch (error) {
       console.error('Failed to delete transaction:', error);
@@ -242,8 +259,47 @@ export const useBankrollStore = create<BankrollStore>()((set, get) => ({
       }));
 
       useGoalsStore.getState().evaluateActiveGoals().catch(console.error);
+      emitCrossTabSync(userId, ['bankroll', 'goals']);
     } catch (error) {
       console.error('Failed to transfer funds:', error);
+      throw error;
+    }
+  },
+
+  syncAccountBalancesBatch: async (entries, dateIso, notes) => {
+    const userId = useProfileStore.getState().profile?.id;
+    if (!userId) throw new Error('User not authenticated');
+    if (entries.length === 0) return { updatedCount: 0 };
+
+    try {
+      const res = await bankrollService.syncAccountBalancesBatch(entries, dateIso, notes);
+      if (useProfileStore.getState().profile?.id !== userId) {
+        return { updatedCount: res.transactions.length };
+      }
+
+      const balanceMap = new Map(res.updatedAccounts.map((a) => [a.id, a.balance]));
+      const nowIso = new Date().toISOString();
+
+      set((state) => ({
+        transactions:
+          res.transactions.length > 0
+            ? sortTransactionsDesc([...res.transactions, ...state.transactions])
+            : state.transactions,
+        accounts: state.accounts.map((a) =>
+          balanceMap.has(a.id)
+            ? { ...a, balance: balanceMap.get(a.id)!, updatedAt: nowIso }
+            : a,
+        ),
+      }));
+
+      if (res.transactions.length > 0) {
+        useGoalsStore.getState().evaluateActiveGoals().catch(console.error);
+        emitCrossTabSync(userId, ['bankroll', 'goals']);
+      }
+
+      return { updatedCount: res.transactions.length };
+    } catch (error) {
+      console.error('Failed to batch sync account balances:', error);
       throw error;
     }
   },
@@ -286,10 +342,7 @@ export const useBankrollStore = create<BankrollStore>()((set, get) => ({
   },
 
   getTotalBankroll: (excludeRealLife = true) => {
-    const cents = get()
-      .accounts.filter((a) => (excludeRealLife ? a.category === 'poker_room' : true))
-      .reduce((sum, a) => sum + Math.round((Number.isFinite(a.balance) ? a.balance : 0) * 100), 0);
-    return cents / 100;
+    return sumAccountBalances(get().accounts, excludeRealLife);
   },
 
   setAccounts: (accounts) => set({ accounts }),
