@@ -46,9 +46,17 @@ import {
   getCalendarDaysRemaining,
   sumAccountBalances,
 } from '@/lib/utils';
-import { getGoalPresetDateRange, type GoalPeriodPreset } from '@/lib/goal-math';
+import {
+  evaluateGoalMetric,
+  getGoalPresetDateRange,
+  type GoalPeriodPreset,
+} from '@/lib/goal-math';
 import type { Goal, GoalType } from '@/types';
 import styles from './page.module.css';
+
+function getTodayInputStr(): string {
+  return isoToDateInput(new Date().toISOString());
+}
 
 function getDefaultDeadlineInput(): string {
   return isoToDateInput(new Date(Date.now() + 30 * 86400000).toISOString());
@@ -77,6 +85,7 @@ export default function GoalsPage() {
   const sessions = useSessionStore((s) => s.sessions);
   const getStats = useSessionStore((s) => s.getStats);
   const accounts = useBankrollStore((s) => s.accounts);
+  const transactions = useBankrollStore((s) => s.transactions);
   const settings = useSettingsStore((s) => s.settings);
   const currency = settings?.currency || 'EUR';
   const currencySym = getCurrencySymbol(currency);
@@ -90,6 +99,8 @@ export default function GoalsPage() {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [updatingGoalId, setUpdatingGoalId] = useState<string | null>(null);
+  const [togglingGoalId, setTogglingGoalId] = useState<string | null>(null);
+  const [deletingGoalId, setDeletingGoalId] = useState<string | null>(null);
   const [customDrafts, setCustomDrafts] = useState<Record<string, string>>({});
   const [form, setForm] = useState({
     title: '',
@@ -239,9 +250,10 @@ export default function GoalsPage() {
     };
   }, [showModal, isSubmitting]);
 
-  const todayInputStr = useMemo(() => isoToDateInput(new Date().toISOString()), []);
+  const todayInputStr = getTodayInputStr();
 
   const openCreateModal = () => {
+    const today = getTodayInputStr();
     setEditingGoalId(null);
     setResumeOnEditSave(false);
     setForm({
@@ -250,7 +262,7 @@ export default function GoalsPage() {
       type: 'volume',
       targetValue: '',
       periodPreset: 'custom',
-      startDate: todayInputStr,
+      startDate: today,
       deadline: getDefaultDeadlineInput(),
       excludeDeposits: true,
     });
@@ -258,6 +270,7 @@ export default function GoalsPage() {
   };
 
   const openEditModal = (goal: Goal) => {
+    const today = getTodayInputStr();
     setEditingGoalId(goal.id);
     setResumeOnEditSave(false);
     setForm({
@@ -270,7 +283,7 @@ export default function GoalsPage() {
         ? isoToDateInput(goal.startDate)
         : goal.createdAt
           ? isoToDateInput(goal.createdAt)
-          : todayInputStr,
+          : today,
       deadline: goal.deadline ? isoToDateInput(goal.deadline) : '',
       excludeDeposits: goal.excludeDeposits ?? true,
     });
@@ -278,6 +291,7 @@ export default function GoalsPage() {
   };
 
   const handleRepeatGoal = (goal: Goal) => {
+    const today = getTodayInputStr();
     const range = getGoalPresetDateRange('this_month');
     setEditingGoalId(null);
     setResumeOnEditSave(false);
@@ -287,8 +301,8 @@ export default function GoalsPage() {
       type: goal.type,
       targetValue: goal.targetValue.toString(),
       periodPreset: 'this_month',
-      startDate: todayInputStr,
-      deadline: range.deadlineInput >= todayInputStr ? range.deadlineInput : getDefaultDeadlineInput(),
+      startDate: today,
+      deadline: range.deadlineInput >= today ? range.deadlineInput : getDefaultDeadlineInput(),
       excludeDeposits: goal.excludeDeposits ?? true,
     });
     setShowModal(true);
@@ -309,7 +323,8 @@ export default function GoalsPage() {
       template.type === 'profit' || template.type === 'bankroll'
         ? txt.replace(/[€$£]/g, currencySym)
         : txt;
-    const isMonthlyTemplate = template.id === 'vol_500' || template.id === 'prof_2000';
+    const isMonthlyTemplate =
+      template.id === 't1' || template.id === 't2' || template.id === 't4';
     const preset: GoalPeriodPreset = isMonthlyTemplate ? 'this_month' : 'custom';
     const range = getGoalPresetDateRange(preset);
 
@@ -348,21 +363,50 @@ export default function GoalsPage() {
         return;
       }
 
-      if (form.type === 'bankroll' && parsedTarget <= playableBankroll) {
-        toast.error(t.goals.targetAlreadyMet);
+      const today = getTodayInputStr();
+      const startDateStr = form.startDate || today;
+      const deadlineStr = form.deadline || getDefaultDeadlineInput();
+
+      if (startDateStr > deadlineStr) {
+        toast.error(t.goals.invalidDateRangeErr);
         return;
       }
 
-      const startDateIso = form.startDate
-        ? dateInputToIso(form.startDate)
-        : dateInputToIso(todayInputStr);
-      const deadlineIso = form.deadline
-        ? dateInputToIso(form.deadline)
-        : dateInputToIso(getDefaultDeadlineInput());
+      const startDateIso = dateInputToIso(startDateStr);
+      const deadlineIso = dateInputToIso(deadlineStr);
 
-      if ((!editingGoalId || resumeOnEditSave) && getCalendarDaysRemaining(deadlineIso) < 0) {
+      const editingGoal = editingGoalId ? goals.find((g) => g.id === editingGoalId) : null;
+      const mustHaveNonExpiredDeadline =
+        !editingGoal ||
+        resumeOnEditSave ||
+        editingGoal.status === 'active' ||
+        editingGoal.status === 'paused';
+
+      if (mustHaveNonExpiredDeadline && getCalendarDaysRemaining(deadlineIso) < 0) {
         toast.error(t.goals.expiredOn);
         return;
+      }
+
+      if (form.type === 'bankroll') {
+        const currentBankrollMetric = evaluateGoalMetric(
+          {
+            type: 'bankroll',
+            startDate: startDateIso,
+            createdAt: editingGoal?.createdAt || new Date().toISOString(),
+            deadline: deadlineIso,
+            excludeDeposits: form.excludeDeposits,
+            baselineValue: editingGoal?.baselineValue ?? playableBankroll,
+            currentValue: editingGoal?.currentValue ?? 0,
+          },
+          sessions,
+          accounts,
+          transactions,
+        ).value;
+
+        if (parsedTarget <= currentBankrollMetric) {
+          toast.error(t.goals.targetAlreadyMet);
+          return;
+        }
       }
 
       setIsSubmitting(true);
@@ -413,7 +457,7 @@ export default function GoalsPage() {
           type: 'volume',
           targetValue: '',
           periodPreset: 'custom',
-          startDate: todayInputStr,
+          startDate: getTodayInputStr(),
           deadline: getDefaultDeadlineInput(),
           excludeDeposits: true,
         });
@@ -426,8 +470,10 @@ export default function GoalsPage() {
     [
       isSubmitting,
       form,
-      todayInputStr,
       playableBankroll,
+      sessions,
+      accounts,
+      transactions,
       editingGoalId,
       resumeOnEditSave,
       goals,
@@ -462,7 +508,9 @@ export default function GoalsPage() {
   );
 
   const handleTogglePause = async (goal: Goal) => {
+    if (togglingGoalId) return;
     if (goal.status === 'paused' && goal.deadline && getCalendarDaysRemaining(goal.deadline) < 0) {
+      const today = getTodayInputStr();
       setEditingGoalId(goal.id);
       setResumeOnEditSave(true);
       setForm({
@@ -475,7 +523,7 @@ export default function GoalsPage() {
           ? isoToDateInput(goal.startDate)
           : goal.createdAt
             ? isoToDateInput(goal.createdAt)
-            : todayInputStr,
+            : today,
         deadline: getDefaultDeadlineInput(),
         excludeDeposits: goal.excludeDeposits ?? true,
       });
@@ -484,22 +532,29 @@ export default function GoalsPage() {
       return;
     }
 
+    setTogglingGoalId(goal.id);
     try {
       const nextStatus = goal.status === 'paused' ? 'active' : 'paused';
       await updateGoal(goal.id, { status: nextStatus });
       toast.info(t.goals.goalUpdatedToast);
     } catch {
       toast.error(t.common.error);
+    } finally {
+      setTogglingGoalId(null);
     }
   };
 
   const handleDeleteGoal = async (id: string) => {
+    if (deletingGoalId) return;
+    setDeletingGoalId(id);
     try {
       await deleteGoal(id);
       setConfirmDeleteId(null);
       toast.info(t.goals.goalDeletedToast);
     } catch {
       toast.error(t.common.error);
+    } finally {
+      setDeletingGoalId(null);
     }
   };
 
@@ -564,12 +619,14 @@ export default function GoalsPage() {
   };
 
   const renderDeleteControls = (goalId: string) => {
+    const isDeletingThis = deletingGoalId === goalId;
     if (confirmDeleteId === goalId) {
       return (
         <div style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
           <button
             type="button"
             className={styles.deleteGoalBtn}
+            disabled={isDeletingThis}
             onClick={() => handleDeleteGoal(goalId)}
             title={t.goals.confirmDelete}
             aria-label={t.common.confirm}
@@ -580,6 +637,7 @@ export default function GoalsPage() {
           <button
             type="button"
             className={styles.actionGoalBtn}
+            disabled={isDeletingThis}
             onClick={() => setConfirmDeleteId(null)}
             title={t.common.cancel}
             aria-label={t.common.cancel}
@@ -593,6 +651,7 @@ export default function GoalsPage() {
       <button
         type="button"
         className={styles.deleteGoalBtn}
+        disabled={isDeletingThis}
         onClick={() => setConfirmDeleteId(goalId)}
         title={t.common.delete}
         aria-label={t.common.delete}
@@ -636,6 +695,7 @@ export default function GoalsPage() {
             <button
               type="button"
               className={styles.actionGoalBtn}
+              disabled={togglingGoalId === goal.id}
               onClick={() => handleTogglePause(goal)}
               title={goal.status === 'paused' ? t.goals.resumeBtn : t.goals.pauseBtn}
               aria-label={goal.status === 'paused' ? t.goals.resumeBtn : t.goals.pauseBtn}
@@ -1239,7 +1299,7 @@ export default function GoalsPage() {
                   <span className={styles.achDesc}>{def.description}</span>
                   {def.id === 'roi_king' && stats.totalTournaments >= 50 && stats.roi < 25 && (
                     <span style={{ fontSize: '11px', color: 'var(--accent-gold)', marginTop: '4px' }}>
-                      {t.goals.roiKingNeedRoiHint}
+                      {formatMessage('goals.roiKingNeedRoiHint', { target: 25 })}
                     </span>
                   )}
                   <div style={{ width: '100%', marginTop: 'auto', paddingTop: '10px' }}>

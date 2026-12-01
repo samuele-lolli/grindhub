@@ -34,7 +34,7 @@ interface PublicProfileModalProps {
 }
 
 export function PublicProfileModal({ selectedProfile, onClose }: PublicProfileModalProps) {
-  const { t, locale } = useI18n();
+  const { t, locale, formatMessage } = useI18n();
   const { toast } = useToast();
   const settings = useSettingsStore((s) => s.settings);
   const viewerCurrency = settings?.currency || 'EUR';
@@ -101,8 +101,14 @@ export function PublicProfileModal({ selectedProfile, onClose }: PublicProfileMo
     try {
       if (following) {
         await unfollow(targetId);
+        setFollowCounts((prev) =>
+          prev ? { ...prev, followers: Math.max(0, prev.followers - 1) } : prev,
+        );
       } else {
         await follow(targetId);
+        setFollowCounts((prev) =>
+          prev ? { ...prev, followers: prev.followers + 1 } : prev,
+        );
       }
     } catch (err) {
       console.error('Failed to toggle follow status:', err);
@@ -214,7 +220,15 @@ export function PublicProfileModal({ selectedProfile, onClose }: PublicProfileMo
                   type="button"
                   disabled={isSubmittingMod}
                   onClick={async () => {
-                    if (!window.confirm(t.social.confirmBlockUser)) return;
+                    if (
+                      !window.confirm(
+                        formatMessage('social.confirmBlockUser', {
+                          username: profile.username,
+                        }),
+                      )
+                    ) {
+                      return;
+                    }
                     setIsSubmittingMod(true);
                     try {
                       await blockUser(targetId);
@@ -266,7 +280,7 @@ export function PublicProfileModal({ selectedProfile, onClose }: PublicProfileMo
             <select
               value={reportReason}
               onChange={(e) => setReportReason(e.target.value as ReportReason)}
-              style={{ padding: '8px 10px', fontSize: '14px' }}
+              className={styles.reportField}
             >
               {(Object.keys(t.social.reportReasons) as ReportReason[]).map((r) => (
                 <option key={r} value={r}>
@@ -280,7 +294,7 @@ export function PublicProfileModal({ selectedProfile, onClose }: PublicProfileMo
               value={reportDetails}
               onChange={(e) => setReportDetails(e.target.value)}
               placeholder={t.social.reportDetailsPlaceholder}
-              style={{ padding: '8px 10px', fontSize: '14px' }}
+              className={styles.reportField}
             />
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
               <button

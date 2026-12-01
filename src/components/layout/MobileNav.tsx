@@ -53,14 +53,19 @@ export function MobileNav() {
     setMenuOpen(false);
   }, [pathname]);
 
-  // Close menu on Escape key
+  // Close menu on Escape key & lock body scroll while open
   React.useEffect(() => {
     if (!menuOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setMenuOpen(false);
     };
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
     window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', handleKeyDown);
+    };
   }, [menuOpen]);
 
   const handleLogout = async () => {

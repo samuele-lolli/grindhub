@@ -376,6 +376,12 @@ function RootContent({ children }: { children: React.ReactNode }) {
         // Post-hydration non-blocking evaluation & background social warm-up
         // (isolated so social/leaderboard latency or errors never block core app access)
         void useGoalsStore.getState().evaluateActiveGoals(sessionsData).catch(console.error);
+        if (profile.demoStatus === 'cleared' && sessionsData.length > 0) {
+          void useGoalsStore
+            .getState()
+            .checkAchievements(useSessionStore.getState().getStats(sessionsData))
+            .catch(console.error);
+        }
 
         void Promise.allSettled([
           socialService.fetchFeed('global', null, 20, userId),
@@ -558,7 +564,7 @@ function RootContent({ children }: { children: React.ReactNode }) {
     return (
       <div
         style={{
-          minHeight: '100vh',
+          minHeight: '100dvh',
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'center',
@@ -638,7 +644,7 @@ function RootContent({ children }: { children: React.ReactNode }) {
     return (
       <div
         style={{
-          minHeight: '100vh',
+          minHeight: '100dvh',
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'center',

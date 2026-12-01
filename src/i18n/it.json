@@ -22,7 +22,6 @@
     "signingIn": "Connessione a Google...",
     "legalCheckboxLabel": "Dichiaro di avere almeno 18 anni e accetto i",
     "legalRequiredErr": "Conferma di avere almeno 18 anni e accetta Termini e Privacy Policy prima di accedere.",
-    "legalPrefix": "Accedendo confermi di avere almeno 18 anni e accetti i nostri",
     "termsLink": "Termini di Servizio",
     "andWord": "e la",
     "privacyLink": "Privacy Policy",
@@ -69,7 +68,6 @@
     "totalDelta": "Variazione Netta Totale",
     "notesPlaceholder": "Nota opzionale (es. Rakeback, Classifica, Cambio valuta)",
     "goToBankroll": "Vai al Bankroll",
-    "partialSyncError": "Sincronizzati {synced} di {total} conti prima di un errore. I saldi rimanenti non sono stati aggiornati.",
     "increaseAria": "Aumenta saldo {name}",
     "decreaseAria": "Diminuisci saldo {name}",
     "negativeHint": "I saldi negativi sono supportati (es. credito pendente o makeup).",
@@ -528,6 +526,7 @@
     "organicBankrollLabel": "Conta solo risultati ai tavoli e rettifiche (escludi depositi/giroconti)",
     "organicBankrollHint": "Traccia la crescita organica da sessioni + rakeback dalla data inizio, ignorando depositi esterni.",
     "titleRequiredErr": "Inserisci un titolo per l'obiettivo.",
+    "invalidDateRangeErr": "La data di inizio non può essere successiva alla scadenza.",
     "repeatGoalBtn": "Ripeti",
     "roiKingNeedRoiHint": "Serve ROI ≥{target}% (min. 50 MTT)",
     "templates": {

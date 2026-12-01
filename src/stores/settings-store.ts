@@ -26,7 +26,7 @@ interface SettingsState {
 }
 
 interface SettingsActions {
-  updateSettings: (updates: Partial<AppSettings>, options?: { syncRemote?: boolean }) => void;
+  updateSettings: (updates: Partial<AppSettings>, options?: { syncRemote?: boolean }) => Promise<void>;
   setLocalSettingsOnly: (updates: Partial<AppSettings>) => void;
   hydrateSettings: (prefs?: Partial<AppSettings>) => void;
   resetSettings: () => void;
@@ -44,8 +44,9 @@ export const useSettingsStore = create<SettingsStore>()(
         set({ settings: nextSettings });
       },
 
-      updateSettings: (updates, options) => {
-        const nextSettings: AppSettings = { ...get().settings, ...updates };
+      updateSettings: async (updates, options) => {
+        const prevSettings = get().settings;
+        const nextSettings: AppSettings = { ...prevSettings, ...updates };
         set({ settings: nextSettings });
 
         if (options?.syncRemote === false) return;
@@ -54,24 +55,28 @@ export const useSettingsStore = create<SettingsStore>()(
         if (profile?.id) {
           const seq = ++remoteSyncSeq;
           const targetUserId = profile.id;
-          profileService
-            .updateProfile(targetUserId, {
+          try {
+            await profileService.updateProfile(targetUserId, {
               preferences: nextSettings,
               displayCurrency: nextSettings.currency,
-            })
-            .then(() => {
-              if (seq !== remoteSyncSeq) return;
-              const latestProfile = useProfileStore.getState().profile;
-              if (latestProfile && latestProfile.id === targetUserId) {
-                useProfileStore.getState().setupProfile({
-                  ...latestProfile,
-                  displayCurrency: nextSettings.currency,
-                  preferences: nextSettings,
-                });
-              }
-              emitCrossTabSync(targetUserId, ['settings', 'profile']);
-            })
-            .catch((err) => console.error('Failed to sync preferences to profile:', err));
+            });
+            if (seq !== remoteSyncSeq) return;
+            const latestProfile = useProfileStore.getState().profile;
+            if (latestProfile && latestProfile.id === targetUserId) {
+              useProfileStore.getState().setupProfile({
+                ...latestProfile,
+                displayCurrency: nextSettings.currency,
+                preferences: nextSettings,
+              });
+            }
+            emitCrossTabSync(targetUserId, ['settings', 'profile']);
+          } catch (err) {
+            console.error('Failed to sync preferences to profile:', err);
+            if (seq === remoteSyncSeq) {
+              set({ settings: prevSettings });
+            }
+            throw err;
+          }
         }
       },
 

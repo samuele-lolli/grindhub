@@ -128,12 +128,16 @@ export const goalsService = {
 
     if (Object.keys(dbUpdates).length === 0) return;
 
-    const { error } = await supabase
+    const { data, error } = await supabase
       .from('goals')
       .update(dbUpdates)
-      .eq('id', id);
+      .eq('id', id)
+      .select('id');
 
     if (error) throw error;
+    if (!data || data.length === 0) {
+      throw new Error('Goal not found');
+    }
   },
 
   /**
@@ -143,7 +147,8 @@ export const goalsService = {
     const { error } = await supabase
       .from('goals')
       .delete()
-      .eq('id', id);
+      .eq('id', id)
+      .select('id');
 
     if (error) throw error;
   },

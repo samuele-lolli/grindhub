@@ -10,7 +10,7 @@ Designed for multi-year, multi-thousand-session tournament grinding, GrindHub se
 
 ### 📊 Command Center Dashboard (`/`)
 - **Performance Telemetry:** Real-time Net Profit, ROI %, ITM %, Session ABI, Hourly Rate (`$/hr`), Total MTT Volume, Best/Worst Session, Max Drawdown, and Signed Current Streak.
-- **Equity Curve & Quick Entry:** Cumulative profit chart with peak/drawdown visualization and a floating Quick Session Modal.
+- **Equity Curve & Quick Sync:** Cumulative profit chart with peak/drawdown visualization, one-click Quick Sync Balances modal, and direct `/sessions?new=1` session entry.
 - **Interactive Demo Mode Onboarding:** First-time accounts atomically seed synthetic multi-room sessions, ledger history, and goals via `seed_demo_data` RPC (isolated from the public community) that can be wiped in one click (`clear_demo_data`) to start from zero.
 
 ### 🎯 MTT Sessions Log (`/sessions`)
@@ -35,7 +35,7 @@ Designed for multi-year, multi-thousand-session tournament grinding, GrindHub se
 - **Rolling Cumulative ROI % & Session ABI Trend:** Dual-axis chart contrasting cumulative ROI evolution against stake progression.
 - **Real Net Profit by Poker Room:** Combines exact synced `session_result` ledger entries per room with standalone single-room sessions.
 - **Grind Intensity Efficiency:** Analyzes ROI % and volume across `MTT/hour` table-loading brackets.
-- **Temporal Breakdowns:** Day-of-week profit/volume averages, full Monthly Breakdown table, and Session Calendar Heatmap with customizable time ranges.
+- **Temporal & Distribution Breakdowns:** ABI-multiple session outcome distribution, day-of-week net profit breakdown, and full Monthly Performance table with customizable time ranges.
 
 ### 🏆 Goals & Trophy Cabinet (`/goals`)
 - **Goal Tracking:** Track personal targets across 6 metric categories (`profit`, `roi`, `volume`, `time`, `bankroll`, `custom`).
@@ -56,18 +56,18 @@ Designed for multi-year, multi-thousand-session tournament grinding, GrindHub se
 ## 🔒 Security, Database & GDPR Architecture
 
 - **PostgreSQL Row-Level Security (RLS) & Private Config Isolation:**
-  - All **10** tables (`profiles`, `user_private_config`, `sessions`, `bankroll_accounts`, `bankroll_transactions`, `goals`, `social_posts`, `social_comments`, `social_kudos`, `social_follows`) enforce `TO authenticated` RLS with `(SELECT auth.uid())`, `ON DELETE CASCADE` foreign keys, and least-privilege grants (`anon` has zero table grants; `TRUNCATE`/`REFERENCES`/`TRIGGER` revoked from `authenticated`).
-  - Private settings (`preferences`, `privacy`, `demo_status`, `achievement_dates`) live in `user_private_config` (owner-only RLS), completely isolated from public `profiles` fields.
+  - All **12** tables (`profiles`, `user_private_config`, `sessions`, `bankroll_accounts`, `bankroll_transactions`, `goals`, `social_posts`, `social_comments`, `social_kudos`, `social_follows`, `user_blocks`, `content_reports`) enforce `TO authenticated` RLS with `(SELECT auth.uid())`, `ON DELETE CASCADE` foreign keys, and least-privilege grants (`anon` has zero table grants; `TRUNCATE`/`REFERENCES`/`TRIGGER` revoked from `authenticated`).
+  - Private settings (`preferences`, `privacy`, `demo_status`, `achievement_dates`, `terms_accepted_at`) live in `user_private_config` (owner-only RLS), completely isolated from public `profiles` fields.
 - **Tamper-Resistant Ledger Triggers & Atomic RPCs:**
-  - Database triggers (`trg_protect_bankroll_balance`, `trg_protect_bankroll_transactions`, `trg_protect_private_config`, `trg_protect_profile_achievements`) block unauthorized direct client DML on balances, ledger rows, demo status, and trophies.
-  - All write RPCs (`create_bankroll_account`, `delete_bankroll_account`, `record_bankroll_transaction`, `record_bankroll_transfer`, `delete_bankroll_transaction`, `save_session_with_ledger`, `delete_session_with_ledger`, `reconcile_user_account_balances`, `update_all_accounts_currency`, `unlock_user_achievements`, `seed_demo_data`, `clear_demo_data`) run as **`SECURITY INVOKER`** with locked `SET search_path = public` and finite numeric/overdraft/deadlock guards.
-  - Read-only cross-user RPCs (`get_player_public_stats`, `get_community_leaderboard`, `fetch_social_feed`) and RLS helpers (`is_active_user`, `is_demo_user`, `is_cleared_user`) run as `SECURITY DEFINER` with `SET search_path = public` and `REVOKE ALL FROM PUBLIC, anon`.
+  - Database triggers (`trg_protect_bankroll_balance`, `trg_protect_bankroll_transactions`, `trg_protect_private_config`, `trg_protect_profile_achievements`, `trg_enforce_social_post_integrity`, `trg_enforce_social_comment_guard`, `trg_enforce_content_report_guard`) block unauthorized direct client DML on balances, ledger rows, demo status, trophies, and forged/spam community payloads.
+  - All write RPCs (`create_bankroll_account`, `delete_bankroll_account`, `record_bankroll_transaction`, `record_bankroll_transfer`, `delete_bankroll_transaction`, `batch_sync_account_balances`, `save_session_with_ledger`, `delete_session_with_ledger`, `reconcile_user_account_balances`, `update_all_accounts_currency`, `update_user_profile_atomic`, `block_user`, `unlock_user_achievements`, `seed_demo_data`, `clear_demo_data`) run as **`SECURITY INVOKER`** with locked `SET search_path = public` and finite numeric/overdraft/deadlock guards.
+  - Read-only cross-user RPCs (`get_player_public_stats`, `get_community_leaderboard`, `fetch_social_feed`, `get_follow_summary`, `get_blocked_users`) and non-exposed `private` schema helpers (`is_active_user`, `is_demo_user`, `is_cleared_user`, `is_blocked_with_caller`, `can_access_social_post`, `is_own_social_post`, `safe_jsonb_bool`) run as `SECURITY DEFINER` with `SET search_path = ''` and `REVOKE ALL FROM PUBLIC, anon`.
 - **Authentication & HTTP Security Headers:**
   - Google OAuth 2.0 PKCE authentication via `@supabase/ssr`, Next.js 16 SSR proxy (`src/proxy.ts`), and same-origin validated `/auth/callback`.
-  - Hardened headers configured in [`next.config.ts`](next.config.ts): Supabase-host-pinned `Content-Security-Policy` with `object-src 'none'`, production `Strict-Transport-Security`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy`, `Permissions-Policy`, and `poweredByHeader: false`.
+  - Hardened headers configured in [`next.config.ts`](next.config.ts): Supabase-host-pinned `Content-Security-Policy` with `object-src 'none'`, production `Strict-Transport-Security`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy`, `Cross-Origin-Opener-Policy`, `Permissions-Policy`, and `poweredByHeader: false`.
 - **GDPR & ePrivacy Compliance:**
   - Zero third-party analytics, advertising, or profiling trackers; strictly technical auth cookies (`sb-*-auth-token`) and local UI storage keys are documented in [`/privacy`](src/app/privacy/page.tsx).
-  - Self-service Right to Erasure (`DELETE /api/user/delete`) globally revokes active sessions, deletes the user via Supabase Admin API (cascading across all 10 tables and immediately invalidating JWT reads via `is_active_user()`), clears browser storage, and expires all `sb-*` SSR cookies.
+  - Self-service Right to Erasure (`DELETE /api/user/delete`) globally revokes active sessions, deletes the user via Supabase Admin API (cascading across all 12 tables and immediately invalidating JWT reads via `is_active_user()`), clears browser storage, and expires all `sb-*` SSR cookies.
 
 ---
 
@@ -139,7 +139,7 @@ NEXT_PUBLIC_SITE_URL=http://localhost:3000
 
 ### 3. Initialize Supabase Database & Auth
 
-1. Run [`supabase_schema.sql`](supabase_schema.sql) on a fresh Supabase project (or apply the versioned migrations in `supabase/migrations/` in order through [`20261126040000_audit_360_remediation.sql`](supabase/migrations/20261126040000_audit_360_remediation.sql)) to configure all tables, RLS policies, triggers, indexes, and RPC functions.
+1. Run [`supabase_schema.sql`](supabase_schema.sql) on a fresh Supabase project (or apply the versioned migrations in `supabase/migrations/` in order through [`20261128200000_forensic_360_final_remediation.sql`](supabase/migrations/20261128200000_forensic_360_final_remediation.sql)) to configure all tables, RLS policies, triggers, indexes, and RPC functions.
 2. Enable **Google OAuth** in **Supabase Dashboard -> Authentication -> Providers -> Google** and whitelist your callback redirect URL (e.g. `http://localhost:3000/auth/callback` and `https://your-domain/auth/callback`).
 
 ### 4. Available Scripts

@@ -294,7 +294,7 @@ export default function AnalyticsPage() {
     const labels: string[] = [t.analytics.startLabel];
     const data: number[] = [0];
     for (let i = 0; i < sampledPoints.length; i++) {
-      labels.push(formatChartDayLabel(sampledPoints[i].dateStr, includeYear));
+      labels.push(formatChartDayLabel(sampledPoints[i].dateStr, includeYear, locale));
       data.push(sampledPoints[i].profit);
     }
 
@@ -329,11 +329,11 @@ export default function AnalyticsPage() {
         },
       ],
     };
-  }, [filtered, t.analytics.startLabel]);
+  }, [filtered, t.analytics.startLabel, locale]);
 
   // --- 1B: Playable Bankroll Over Time ---
   const bankrollChart = useMemo(() => {
-    const curve = buildPlayableBankrollCurve(accounts, transactions, filter);
+    const curve = buildPlayableBankrollCurve(accounts, transactions, filter, locale);
 
     return {
       labels: curve.labels,
@@ -362,7 +362,7 @@ export default function AnalyticsPage() {
         },
       ],
     };
-  }, [transactions, filter, accounts]);
+  }, [transactions, filter, accounts, locale]);
 
   // --- 2A: Rolling Cumulative ROI % & Session ABI Over Time (Downsampled for >150 sessions) ---
   const rollingRoiAbiChart = useMemo(() => {
@@ -384,7 +384,7 @@ export default function AnalyticsPage() {
       const abi = Math.round(getSessionBuyIn(s) * 100) / 100;
       const dateStr = isoToDateInput(s.date);
       allPoints.push({
-        label: `#${idx + 1} (${formatChartDayLabel(dateStr, includeYear)})`,
+        label: `#${idx + 1} (${formatChartDayLabel(dateStr, includeYear, locale)})`,
         roi,
         abi,
       });
@@ -435,7 +435,7 @@ export default function AnalyticsPage() {
         },
       ],
     };
-  }, [filtered, t.analytics.rollingRoiLabel, t.analytics.sessionAbiLabel, sym]);
+  }, [filtered, t.analytics.rollingRoiLabel, t.analytics.sessionAbiLabel, sym, locale]);
 
   // --- 2B: Real Net Profit by Poker Room ---
   const roomProfitData = useMemo(() => {
@@ -453,9 +453,11 @@ export default function AnalyticsPage() {
 
       sessionsCoveredByLedger.add(tx.sessionId);
 
-      const key = acc.platform !== 'other' ? acc.platform : acc.name;
-      const label =
-        acc.platform !== 'other' ? getPlatformLabel(acc.platform, locale) : acc.name;
+      const isNamedOther =
+        acc.platform === 'other' &&
+        acc.name.trim().toLowerCase() !== getPlatformLabel('other', locale).toLowerCase();
+      const key = isNamedOther ? `other:${acc.name.trim().toLowerCase()}` : acc.platform;
+      const label = isNamedOther ? acc.name.trim() : getPlatformLabel(acc.platform, locale);
 
       const entry = profitByRoom.get(key) || { label, profit: 0, syncedCount: 0 };
       entry.profit = Math.round((entry.profit + tx.amount) * 100) / 100;
@@ -574,6 +576,8 @@ export default function AnalyticsPage() {
             '#ec4899',
             '#6366f1',
             '#14b8a6',
+            '#f97316',
+            '#84cc16',
           ],
           borderWidth: 0,
           hoverOffset: 8,
@@ -945,6 +949,17 @@ export default function AnalyticsPage() {
             </button>
           ) : null}
         </div>
+        {bankrollChart.datasets[0].data.length > 0 && (
+          <div className={styles.chartCard} style={{ marginTop: 'var(--space-4)' }}>
+            <h2 className={styles.chartTitle} style={{ display: 'flex', alignItems: 'center' }}>
+              {t.analytics.bankrollOverTime}
+              <UITooltip content={t.tooltips.bankrollHistory} position="left" />
+            </h2>
+            <div className={styles.chartWrap}>
+              <Line data={bankrollChart} options={bankrollLineOptions} />
+            </div>
+          </div>
+        )}
       </div>
     );
   }
@@ -1006,7 +1021,11 @@ export default function AnalyticsPage() {
             {bankrollChart.datasets[0].data.length > 0 ? (
               <Line data={bankrollChart} options={bankrollLineOptions} />
             ) : (
-              <div className={styles.emptyChartState}>{t.analytics.noRoomsChart}</div>
+              <div className={styles.emptyChartState}>
+                {accounts.some((a) => a.category === 'poker_room')
+                  ? t.bankroll.emptyHistoryChart
+                  : t.analytics.noRoomsChart}
+              </div>
             )}
           </div>
         </div>

@@ -22,7 +22,6 @@
     "signingIn": "Connecting to Google...",
     "legalCheckboxLabel": "I confirm I am at least 18 years old and accept the",
     "legalRequiredErr": "Please confirm you are 18+ and accept the Terms & Privacy Policy before signing in.",
-    "legalPrefix": "By signing in, you confirm you are 18+ and agree to our",
     "termsLink": "Terms of Service",
     "andWord": "and",
     "privacyLink": "Privacy Policy",
@@ -69,7 +68,6 @@
     "totalDelta": "Total Net Delta",
     "notesPlaceholder": "Optional note (e.g. Rakeback, Leaderboard, FX adj.)",
     "goToBankroll": "Go to Bankroll",
-    "partialSyncError": "Synced {synced} of {total} accounts before an error occurred. Remaining balances were not updated.",
     "increaseAria": "Increase {name} balance",
     "decreaseAria": "Decrease {name} balance",
     "negativeHint": "Negative balances are supported (e.g. pending credit or makeup).",
@@ -528,6 +526,7 @@
     "organicBankrollLabel": "Count poker results & adjustments only (exclude deposits/transfers)",
     "organicBankrollHint": "Tracks net poker profit + rakeback from start date onward, ignoring external cashflows.",
     "titleRequiredErr": "Please enter a goal title.",
+    "invalidDateRangeErr": "Start date cannot be after the deadline.",
     "repeatGoalBtn": "Repeat",
     "roiKingNeedRoiHint": "Need {target}%+ ROI (min. 50 MTTs)",
     "templates": {

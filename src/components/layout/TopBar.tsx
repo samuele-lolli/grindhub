@@ -8,11 +8,13 @@ import { useI18n } from '@/i18n';
 import { useProfileStore } from '@/stores/profile-store';
 import { useSettingsStore } from '@/stores/settings-store';
 import { Avatar } from '@/components/ui/Avatar';
+import { useToast } from '@/components/ui/Toast';
 import styles from './TopBar.module.css';
 
 export function TopBar() {
   const pathname = usePathname();
   const { t, locale, setLocale } = useI18n();
+  const { toast } = useToast();
   const profile = useProfileStore((s) => s.profile);
   const updateSettings = useSettingsStore((s) => s.updateSettings);
 
@@ -29,10 +31,16 @@ export function TopBar() {
 
   const pageTitle = routeTitles[pathname] || 'GrindHub';
 
-  const toggleLocale = () => {
+  const toggleLocale = async () => {
+    const prev = locale;
     const next = locale === 'en' ? 'it' : 'en';
     setLocale(next);
-    updateSettings({ locale: next });
+    try {
+      await updateSettings({ locale: next });
+    } catch {
+      setLocale(prev);
+      toast.error(t.common.error);
+    }
   };
 
   return (

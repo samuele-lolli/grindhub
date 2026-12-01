@@ -100,6 +100,17 @@ input:focus-visible + .slider { outline: 2px solid var(--accent-blue); outline-o
   padding: 16px;
 }
 
+.deleteConfirmInput {
+  width: 100%;
+  padding: 10px 14px;
+  border-radius: var(--radius-md);
+  background: var(--bg-tertiary);
+  border: 1px solid var(--border-primary);
+  color: var(--text-primary);
+  font-size: 14px;
+  font-family: var(--font-mono);
+}
+
 @media (max-width: 1024px) {
   .stickySaveBar {
     left: 0;
@@ -108,6 +119,7 @@ input:focus-visible + .slider { outline: 2px solid var(--accent-blue); outline-o
 
 @media (max-width: 768px) {
   .layout { flex-direction: column; }
+  .content { padding-bottom: 96px; }
   .navSidebar { width: 100%; flex-direction: row; overflow-x: auto; padding-bottom: var(--space-2); }
   .navBtn { flex-shrink: 0; min-height: 44px; }
   .formRow { grid-template-columns: 1fr; }
@@ -115,13 +127,14 @@ input:focus-visible + .slider { outline: 2px solid var(--accent-blue); outline-o
   .card input[type='text'],
   .card input[type='number'],
   .card select,
-  .card textarea {
+  .card textarea,
+  .deleteConfirmInput {
     font-size: 16px;
     min-height: 44px;
   }
   .stickySaveBar {
     top: auto;
-    bottom: calc(64px + env(safe-area-inset-bottom, 0px));
+    bottom: calc(var(--mobile-nav-height) + env(safe-area-inset-bottom, 0px));
     padding: var(--space-3) var(--space-4);
     flex-direction: column;
     align-items: stretch;

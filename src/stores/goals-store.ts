@@ -425,7 +425,7 @@ export const useGoalsStore = create<GoalsStore>()((set, get) => ({
    */
   checkAchievements: async (stats: PlayerStats) => {
     const profile = useProfileStore.getState().profile;
-    if (!profile?.id) return;
+    if (!profile?.id || profile.demoStatus !== 'cleared') return;
 
     const { achievements } = get();
     const existingIds = new Set<string>([
@@ -461,8 +461,12 @@ export const useGoalsStore = create<GoalsStore>()((set, get) => ({
 
       if (useProfileStore.getState().profile?.id !== targetUserId) return;
 
+      const serverIdSet = new Set(serverIds);
+      const verifiedNewDefs = newlyUnlockedDefs.filter((d) => serverIdSet.has(d.id));
+      if (verifiedNewDefs.length === 0 && serverIds.length === 0) return;
+
       const nowIso = new Date().toISOString();
-      const mergedIds = Array.from(new Set([...existingIds, ...serverIds, ...newIds]));
+      const mergedIds = Array.from(new Set([...existingIds, ...serverIds]));
       const existingDateMap = new Map(achievements.map((a) => [a.id, a.unlockedAt]));
 
       const nextAchievements: Achievement[] = mergedIds.map((id) => ({
@@ -484,12 +488,16 @@ export const useGoalsStore = create<GoalsStore>()((set, get) => ({
         });
       }
 
-      if (latestProfile?.privacy?.autoShareGoals && latestProfile.demoStatus === 'cleared') {
+      if (
+        verifiedNewDefs.length > 0 &&
+        latestProfile?.privacy?.autoShareGoals &&
+        latestProfile.demoStatus === 'cleared'
+      ) {
         const locale = useSettingsStore.getState().settings?.locale || 'en';
         const isItalian = locale === 'it';
         const localizedList = getTranslations(locale).goals.achievementList;
 
-        for (const def of newlyUnlockedDefs) {
+        for (const def of verifiedNewDefs) {
           const loc = localizedList[def.id as keyof typeof localizedList];
           const title = loc?.name || def.name;
           const desc = loc?.description || def.description;

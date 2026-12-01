@@ -247,17 +247,21 @@ export const useSocialStore = create<SocialStore>()((set, get) => ({
       const comments = await socialService.fetchPostComments(postId);
       if (userId && useProfileStore.getState().profile?.id !== userId) return;
 
-      set((state) => ({
-        feed: state.feed.map((p) =>
-          p.id === postId
-            ? {
-                ...p,
-                comments,
-                commentsCount: comments.length,
-              }
-            : p,
-        ),
-      }));
+      set((state) => {
+        const blockedSet = new Set(state.blockedUsers.map((b) => b.id));
+        const visibleComments = comments.filter((c) => !blockedSet.has(c.authorId));
+        return {
+          feed: state.feed.map((p) =>
+            p.id === postId
+              ? {
+                  ...p,
+                  comments: visibleComments,
+                  commentsCount: visibleComments.length,
+                }
+              : p,
+          ),
+        };
+      });
     } catch (error) {
       console.error('Failed to load post comments:', error);
       throw error;
@@ -417,11 +421,17 @@ export const useSocialStore = create<SocialStore>()((set, get) => ({
         }),
     }));
 
+    const currentPlayers = useProfileStore.getState().players;
+    if (currentPlayers.some((p) => p.id === blockedId)) {
+      useProfileStore.getState().setPlayers(currentPlayers.filter((p) => p.id !== blockedId));
+    }
+
     void Promise.allSettled([
       get().loadBlockedUsers(blockerId),
+      get().loadFollows(blockerId),
       get().loadLeaderboard(),
     ]);
-    emitCrossTabSync(blockerId, ['social']);
+    emitCrossTabSync(blockerId, ['social', 'profile']);
   },
 
   unblockUser: async (blockedId) => {

@@ -192,10 +192,12 @@ export default function SessionsPage() {
   );
 
   const livePreview = useMemo(() => {
-    const buyIns = parseFloat(form.totalBuyIns) || 0;
-    const cashes = parseFloat(form.totalCashes) || 0;
-    const events = parseInt(form.eventCount) || 0;
-    const itms = parseInt(form.cashesCount) || 0;
+    const buyIns = Number(form.totalBuyIns) || 0;
+    const cashes = Number(form.totalCashes) || 0;
+    const eventsRaw = Number(form.eventCount);
+    const itmsRaw = Number(form.cashesCount);
+    const events = Number.isFinite(eventsRaw) && eventsRaw > 0 ? Math.round(eventsRaw) : 0;
+    const itms = Number.isFinite(itmsRaw) && itmsRaw >= 0 ? Math.round(itmsRaw) : 0;
     const profit = Math.round((cashes - buyIns) * 100) / 100;
     const roi = buyIns > 0 ? (profit / buyIns) * 100 : 0;
     const abi = events > 0 ? buyIns / events : 0;
@@ -264,22 +266,18 @@ export default function SessionsPage() {
 
     if (searchQuery.trim()) {
       const q = searchQuery.toLowerCase().trim();
+      const labelPrefix = t.dashboard.mttSessionLabel.toLowerCase();
       list = list.filter((s) => {
-        const name = getSessionDisplayName(s).toLowerCase();
+        if ((s.notes || '').toLowerCase().includes(q)) return true;
+        if (isoToDateInput(s.date).toLowerCase().includes(q)) return true;
         const plats = s.platforms
           .map((p) => getPlatformLabel(p as Platform, locale))
           .join(' ')
           .toLowerCase();
-        const notes = (s.notes || '').toLowerCase();
-        const rawDate = isoToDateInput(s.date).toLowerCase();
-        const formattedDate = formatDate(s.date, locale).toLowerCase();
-        return (
-          name.includes(q) ||
-          plats.includes(q) ||
-          notes.includes(q) ||
-          rawDate.includes(q) ||
-          formattedDate.includes(q)
-        );
+        if (plats.includes(q)) return true;
+        const name = `${labelPrefix} (${s.eventCount} mtt · ${s.cashesCount} itm)`;
+        if (name.includes(q)) return true;
+        return formatDate(s.date, locale).toLowerCase().includes(q);
       });
     }
 
@@ -315,7 +313,7 @@ export default function SessionsPage() {
     dateTo,
     searchQuery,
     sortMode,
-    getSessionDisplayName,
+    t.dashboard.mttSessionLabel,
     locale,
   ]);
 
@@ -542,11 +540,12 @@ export default function SessionsPage() {
     const handleEsc = (e: KeyboardEvent) => {
       if (e.key === 'Escape') closeModal();
     };
+    const prevOverflow = document.body.style.overflow;
     window.addEventListener('keydown', handleEsc);
     document.body.style.overflow = 'hidden';
     return () => {
       window.removeEventListener('keydown', handleEsc);
-      document.body.style.overflow = '';
+      document.body.style.overflow = prevOverflow;
     };
   }, [showModal, closeModal]);
 
@@ -586,16 +585,17 @@ export default function SessionsPage() {
       setIsSubmitting(true);
       const autoCreatedAccountIds: string[] = [];
       try {
-        const duration = parseInt(form.hours || '0', 10) * 60 + parseInt(form.minutes || '0', 10);
+        const duration =
+          Math.round(Number(form.hours || '0')) * 60 + Math.round(Number(form.minutes || '0'));
 
         const sessionPayload = {
           date: dateInputToIso(form.date),
           platforms: form.platforms,
           duration,
-          eventCount: parseInt(form.eventCount, 10) || 0,
-          cashesCount: parseInt(form.cashesCount, 10) || 0,
-          totalBuyIns: parseFloat(form.totalBuyIns) || 0,
-          totalCashes: parseFloat(form.totalCashes) || 0,
+          eventCount: Math.round(Number(form.eventCount)) || 0,
+          cashesCount: Math.round(Number(form.cashesCount)) || 0,
+          totalBuyIns: Number(form.totalBuyIns) || 0,
+          totalCashes: Number(form.totalCashes) || 0,
           notes: form.notes.trim(),
         };
 
@@ -720,8 +720,8 @@ export default function SessionsPage() {
   const showBountyHint =
     !formErrors.totalCashes &&
     form.cashesCount.trim() !== '' &&
-    parseInt(form.cashesCount, 10) === 0 &&
-    parseFloat(form.totalCashes || '0') > 0;
+    Math.round(Number(form.cashesCount)) === 0 &&
+    Number(form.totalCashes || '0') > 0;
 
   return (
     <div className="page-container">

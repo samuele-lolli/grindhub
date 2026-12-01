@@ -42,7 +42,7 @@ export function buildSessionsCsvPayload(
 ): CsvExportPayload {
   const isIt = locale === 'it';
   const sorted = sortSessionsDesc(sessions);
-  const todayStr = new Date().toISOString().split('T')[0];
+  const todayStr = isoToDateInput(new Date().toISOString());
 
   const headers = isIt
     ? [
@@ -113,7 +113,7 @@ export function buildBankrollCsvPayload(
   currencyFallback: Currency = 'EUR',
 ): CsvExportPayload {
   const isIt = locale === 'it';
-  const todayStr = new Date().toISOString().split('T')[0];
+  const todayStr = isoToDateInput(new Date().toISOString());
   const accountById = new Map(accounts.map((a) => [a.id, a]));
 
   const txTypeLabels: Record<BankrollTransaction['type'], { en: string; it: string }> = {
@@ -169,7 +169,7 @@ export function buildBankrollCsvPayload(
       acc?.name || tx.accountId,
       categoryLabel,
       typeLabel,
-      roundCents(tx.amount),
+      roundCents(tx.type === 'withdrawal' ? -Math.abs(tx.amount) : tx.amount),
       acc?.currency || currencyFallback,
       tx.notes || '',
       tx.sessionId || '',

@@ -110,13 +110,15 @@ export const profileService = {
   },
 
   /**
-   * Updates public profile fields (`profiles`) and/or private settings (`user_private_config`).
-   * Runs `profiles` update first so username uniqueness failures never leave partial private writes.
-   * Note: `achievements` and `demoStatus` are trigger-protected and must use dedicated RPCs.
+   * Atomically updates public profile fields (`profiles`), private settings (`user_private_config`),
+   * and optional bankroll account currency labels inside one `SECURITY INVOKER` PostgreSQL RPC.
    */
-  async updateProfile(id: string, updates: Partial<PlayerProfile>): Promise<void> {
-    const nowIso = new Date().toISOString();
-
+  async updateProfile(
+    id: string,
+    updates: Partial<PlayerProfile>,
+    options?: { syncAccountsCurrency?: Currency },
+  ): Promise<void> {
+    void id;
     const publicUpdates: Record<string, unknown> = {};
     if (updates.username !== undefined) publicUpdates.username = updates.username;
     if (updates.displayName !== undefined) publicUpdates.display_name = updates.displayName;
@@ -140,23 +142,42 @@ export const profileService = {
       publicUpdates.display_currency = updates.preferences.currency;
     }
 
-    if (Object.keys(publicUpdates).length > 0) {
-      publicUpdates.updated_at = nowIso;
-      const { error } = await supabase.from('profiles').update(publicUpdates).eq('id', id);
-      if (error) throw error;
-    }
-
     const privateUpdates: Record<string, unknown> = {};
     if (updates.privacy !== undefined) privateUpdates.privacy = updates.privacy;
     if (updates.preferences !== undefined) privateUpdates.preferences = updates.preferences;
 
-    if (Object.keys(privateUpdates).length > 0) {
+    const hasPublic = Object.keys(publicUpdates).length > 0;
+    const hasPrivate = Object.keys(privateUpdates).length > 0;
+    const syncCurrency = options?.syncAccountsCurrency ?? null;
+
+    if (!hasPublic && !hasPrivate && !syncCurrency) return;
+
+    const { error } = await supabase.rpc('update_user_profile_atomic', {
+      p_public: hasPublic ? publicUpdates : null,
+      p_private: hasPrivate ? privateUpdates : null,
+      p_sync_accounts_currency: syncCurrency,
+    });
+    if (!error) return;
+    if (error.code !== 'PGRST202') throw error;
+
+    const nowIso = new Date().toISOString();
+    if (hasPublic) {
+      publicUpdates.updated_at = nowIso;
+      const pubErr = (await supabase.from('profiles').update(publicUpdates).eq('id', id)).error;
+      if (pubErr) throw pubErr;
+    }
+    if (hasPrivate) {
       privateUpdates.updated_at = nowIso;
-      const { error } = await supabase
-        .from('user_private_config')
-        .update(privateUpdates)
-        .eq('user_id', id);
-      if (error) throw error;
+      const privErr = (
+        await supabase.from('user_private_config').update(privateUpdates).eq('user_id', id)
+      ).error;
+      if (privErr) throw privErr;
+    }
+    if (syncCurrency) {
+      const currErr = (
+        await supabase.rpc('update_all_accounts_currency', { p_currency: syncCurrency })
+      ).error;
+      if (currErr) throw currErr;
     }
   },
 

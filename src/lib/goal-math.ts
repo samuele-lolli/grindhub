@@ -127,9 +127,13 @@ export function evaluateGoalMetric(
         return { value: playableBankroll, sampleMet: true };
       }
 
-      const playableIds = new Set(
-        accounts.filter((a) => a.category === 'poker_room').map((a) => a.id),
+      const playableAccounts = accounts.filter((a) => a.category === 'poker_room');
+      const playableIds = new Set(playableAccounts.map((a) => a.id));
+      const accountCreatedMs = new Map(
+        playableAccounts.map((a) => [a.id, a.createdAt ? new Date(a.createdAt).getTime() : NaN]),
       );
+      const goalCreatedMs = goal.createdAt ? new Date(goal.createdAt).getTime() : NaN;
+      const hasGoalCreatedMs = Number.isFinite(goalCreatedMs);
 
       let externalFlowCents = 0;
       for (const tx of transactions) {
@@ -137,6 +141,23 @@ export function evaluateGoalMetric(
         const txDay = isoToDateInput(tx.date);
         if (txDay < startDay) continue;
         if (endDay && txDay > endDay) continue;
+
+        // Exclude `Initial Balance` and external flows recorded before/at goal creation,
+        // because they were already reflected in `playableBankroll` when the goal started.
+        if (hasGoalCreatedMs) {
+          const txCreatedMs = tx.createdAt ? new Date(tx.createdAt).getTime() : NaN;
+          if (Number.isFinite(txCreatedMs) && txCreatedMs <= goalCreatedMs) {
+            continue;
+          }
+          if (tx.type === 'deposit' && tx.notes === 'Initial Balance') {
+            const accMs = accountCreatedMs.get(tx.accountId) ?? NaN;
+            if (!Number.isFinite(txCreatedMs) || (Number.isFinite(accMs) && accMs <= goalCreatedMs)) {
+              continue;
+            }
+          }
+        } else if (tx.type === 'deposit' && tx.notes === 'Initial Balance') {
+          continue;
+        }
 
         const amtAbsCents = Math.round(Math.abs(Number(tx.amount) || 0) * 100);
         if (tx.type === 'deposit') {

@@ -133,12 +133,20 @@ export default function SettingsPage() {
 
   // Load Google OAuth avatar url if available for "Restore Google Photo"
   useEffect(() => {
-    supabase.auth.getUser().then(({ data }) => {
-      const metaAvatar = data.user?.user_metadata?.avatar_url;
-      if (typeof metaAvatar === 'string' && metaAvatar.trim()) {
-        setOauthAvatarUrl(metaAvatar.trim());
-      }
-    });
+    let cancelled = false;
+    supabase.auth
+      .getUser()
+      .then(({ data }) => {
+        if (cancelled) return;
+        const metaAvatar = data.user?.user_metadata?.avatar_url;
+        if (typeof metaAvatar === 'string' && metaAvatar.trim()) {
+          setOauthAvatarUrl(metaAvatar.trim());
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   // Only sync external settings/profile when not dirty (or sync external TopBar locale toggle)
@@ -250,10 +258,6 @@ export default function SettingsPage() {
       (localProfile.isDiscoverable ?? true) !== (profile?.isDiscoverable ?? true);
 
     try {
-      if (currencyChanged) {
-        await useBankrollStore.getState().updateAllAccountsCurrency(localSettings.currency);
-      }
-
       const profileUpdatePayload: Partial<PlayerProfile> = {
         username: normalizedUsername,
         displayName: localProfile.displayName.trim() || normalizedUsername,
@@ -270,8 +274,10 @@ export default function SettingsPage() {
         displayCurrency: localSettings.currency,
       };
 
+      const syncCurrencyOpt = currencyChanged ? { syncAccountsCurrency: localSettings.currency } : undefined;
+
       try {
-        await updateProfile(localProfile.id, profileUpdatePayload);
+        await updateProfile(localProfile.id, profileUpdatePayload, syncCurrencyOpt);
       } catch (profileErr) {
         const pgErr = profileErr as { code?: string; message?: string } | null;
         const isAvatarCheckErr =
@@ -282,7 +288,7 @@ export default function SettingsPage() {
         if (isAvatarCheckErr && localProfile.avatar.startsWith('/avatars/')) {
           const { avatar: _omittedAvatar, ...restPayload } = profileUpdatePayload;
           void _omittedAvatar;
-          await updateProfile(localProfile.id, restPayload);
+          await updateProfile(localProfile.id, restPayload, syncCurrencyOpt);
           toast.error(
             locale === 'it'
               ? 'Impostazioni salvate, ma per abilitare i nuovi avatar locali esegui la migrazione SQL 20261126040000.'
@@ -300,7 +306,7 @@ export default function SettingsPage() {
         }
       }
 
-      if (privacyChanged || discoverableChanged) {
+      if (privacyChanged || discoverableChanged || currencyChanged) {
         void Promise.allSettled([
           useSocialStore.getState().loadFeed(),
           useSocialStore.getState().loadLeaderboard(),
@@ -328,13 +334,17 @@ export default function SettingsPage() {
     } catch (err) {
       console.error('Failed to save settings:', err);
       const pgErr = err as { code?: string; message?: string } | null;
-      const isUniqueUsernameErr =
+      const isUsernameConstraintErr =
         pgErr?.code === '23505' ||
+        (pgErr?.code === '23514' &&
+          typeof pgErr?.message === 'string' &&
+          pgErr.message.includes('chk_profiles_reserved_username')) ||
         (typeof pgErr?.message === 'string' &&
           (pgErr.message.includes('idx_profiles_username_lower') ||
             pgErr.message.includes('profiles_username_key') ||
+            pgErr.message.includes('chk_profiles_reserved_username') ||
             pgErr.message.toLowerCase().includes('duplicate key')));
-      if (isUniqueUsernameErr) {
+      if (isUsernameConstraintErr) {
         setUsernameError(t.settings.saveErrorToast);
         toast.error(t.settings.saveErrorToast);
       } else {
@@ -396,6 +406,7 @@ export default function SettingsPage() {
         socialComments: socialExport?.comments || [],
         socialKudos: socialExport?.kudos || [],
         socialFollows: socialExport?.following || [],
+        blockedUsers: socialExport?.blockedUsers || blockedUsers,
       };
 
       downloadJson(`grindhub-complete-backup-${format(new Date(), 'yyyy-MM-dd')}.json`, payload);
@@ -414,6 +425,7 @@ export default function SettingsPage() {
     accounts,
     transactions,
     goals,
+    blockedUsers,
     toast,
     t.settings.exportSuccess,
     t.common.error,
@@ -640,16 +652,7 @@ export default function SettingsPage() {
                   value={deleteConfirmInput}
                   onChange={(e) => setDeleteConfirmInput(e.target.value)}
                   placeholder={expectedConfirmation}
-                  style={{
-                    width: '100%',
-                    padding: '10px 14px',
-                    borderRadius: 'var(--radius-md)',
-                    background: 'var(--bg-tertiary)',
-                    border: '1px solid var(--border-primary)',
-                    color: 'var(--text-primary)',
-                    fontSize: '14px',
-                    fontFamily: 'var(--font-mono)',
-                  }}
+                  className={styles.deleteConfirmInput}
                   autoFocus
                 />
               </div>

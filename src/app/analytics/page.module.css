@@ -30,7 +30,7 @@
 .bucketCount { font-size: var(--text-xs); color: var(--text-muted); background: var(--bg-tertiary); padding: 2px 8px; border-radius: var(--radius-full); }
 
 .monthlySection { animation: fadeInUp 0.5s ease forwards; opacity: 0; animation-delay: 500ms; }
-.monthlyTable { background: var(--bg-glass); backdrop-filter: blur(12px); border: 1px solid var(--border-primary); border-radius: var(--radius-lg); overflow: hidden; }
+.monthlyTable { background: var(--bg-glass); backdrop-filter: blur(12px); border: 1px solid var(--border-primary); border-radius: var(--radius-lg); overflow-x: auto; overflow-y: hidden; }
 .monthlyHeader { display: grid; grid-template-columns: 1fr 1fr 1fr 1.5fr; padding: var(--space-3) var(--space-5); border-bottom: 1px solid var(--border-primary); font-size: var(--text-xs); font-weight: var(--font-semibold); color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.05em; }
 .monthlyRow { display: grid; grid-template-columns: 1fr 1fr 1fr 1.5fr; padding: var(--space-3) var(--space-5); border-bottom: 1px solid var(--border-secondary); align-items: center; transition: background var(--transition-fast); animation: fadeInUp 0.3s ease forwards; opacity: 0; }
 .monthlyRow:last-child { border-bottom: none; }

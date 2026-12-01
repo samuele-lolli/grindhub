@@ -104,7 +104,7 @@ export function DemoModeOverlay() {
               style={{
                 width: '100%',
                 maxWidth: '560px',
-                maxHeight: '90vh',
+                maxHeight: '90dvh',
                 overflowY: 'auto',
                 background: 'var(--bg-secondary)',
                 border: '1px solid rgba(0, 210, 255, 0.45)',

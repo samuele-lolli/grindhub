@@ -21,6 +21,7 @@
   box-shadow: 0 20px 50px rgba(0, 0, 0, 0.5);
   animation: fadeInUp 0.3s cubic-bezier(0.16, 1, 0.3, 1);
   max-height: 90vh;
+  max-height: 90dvh;
   overflow-y: auto;
 }
 
@@ -171,11 +172,23 @@
   text-transform: capitalize;
 }
 
+.reportField {
+  padding: 8px 10px;
+  font-size: 14px;
+}
+
+@media (max-width: 768px) {
+  .reportField {
+    font-size: 16px;
+  }
+}
+
 /* Responsive Mobile */
 @media (max-width: 600px) {
   .profileModal {
     padding: var(--space-4);
     max-height: 92vh;
+    max-height: 92dvh;
     border-radius: var(--radius-lg);
   }
   .publicStatsGrid {

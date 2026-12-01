@@ -3,7 +3,7 @@
   bottom: 0;
   left: 0;
   right: 0;
-  height: var(--mobile-nav-height);
+  height: calc(var(--mobile-nav-height) + env(safe-area-inset-bottom, 0px));
   background: rgba(10, 14, 23, 0.92);
   backdrop-filter: blur(20px);
   -webkit-backdrop-filter: blur(20px);
@@ -72,6 +72,7 @@
   background: var(--bg-secondary);
   width: 100%;
   max-height: 85vh;
+  max-height: 85dvh;
   overflow-y: auto;
   border-radius: var(--radius-xl) var(--radius-xl) 0 0;
   padding: var(--space-6);

@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import test from 'node:test';
 
 import {
   sumAccountBalances,
   formatCurrency,
   buildPlayableBankrollCurve,
+  formatChartDayLabel,
+  isoToDateInput,
   escapeCsvCell,
 } from '@/lib/utils';
 import { buildSessionsCsvPayload, buildBankrollCsvPayload } from '@/lib/exports';
@@ -30,9 +34,9 @@ test('formatCurrency avoids negative zero and preserves non-integer cents above 
 });
 
 test('buildPlayableBankrollCurve reconstructs history and ignores future transactions', () => {
-  const todayStr = new Date().toISOString().split('T')[0];
-  const yesterday = new Date(Date.now() - 86400000).toISOString().split('T')[0];
-  const tomorrow = new Date(Date.now() + 86400000).toISOString().split('T')[0];
+  const todayStr = isoToDateInput(new Date().toISOString());
+  const yesterday = isoToDateInput(new Date(Date.now() - 86400000).toISOString());
+  const tomorrow = isoToDateInput(new Date(Date.now() + 86400000).toISOString());
 
   const accounts: BankrollAccount[] = [
     {
@@ -109,8 +113,42 @@ test('CSV escaping neutralizes formula injection without breaking signed numbers
   assert.equal(sessionsCsv.headers[0], 'Data');
   assert.equal(sessionsCsv.rows[0]?.[6], 155.5);
 
-  const ledgerCsv = buildBankrollCsvPayload([], [], 'en', 'USD');
+  const ledgerAccounts: BankrollAccount[] = [
+    {
+      id: 'acc-ps',
+      platform: 'pokerstars',
+      name: 'PokerStars',
+      balance: 600,
+      currency: 'USD',
+      category: 'poker_room',
+      createdAt: '2026-11-01T12:00:00.000Z',
+      updatedAt: '2026-11-25T12:00:00.000Z',
+    },
+  ];
+  const ledgerTxs: BankrollTransaction[] = [
+    {
+      id: 'tx-dep',
+      accountId: 'acc-ps',
+      type: 'deposit',
+      amount: 1000,
+      date: '2026-11-20T12:00:00.000Z',
+      notes: 'Reload',
+      createdAt: '2026-11-20T12:00:00.000Z',
+    },
+    {
+      id: 'tx-wd',
+      accountId: 'acc-ps',
+      type: 'withdrawal',
+      amount: 400,
+      date: '2026-11-22T12:00:00.000Z',
+      notes: 'Cashout',
+      createdAt: '2026-11-22T12:00:00.000Z',
+    },
+  ];
+  const ledgerCsv = buildBankrollCsvPayload(ledgerAccounts, ledgerTxs, 'en', 'USD');
   assert.equal(ledgerCsv.headers[0], 'Date');
+  assert.equal(ledgerCsv.rows[0]?.[4], -400);
+  assert.equal(ledgerCsv.rows[1]?.[4], 1000);
 });
 
 test('evaluateGoalMetric handles startDate window, ROI sample gate, and organic bankroll growth', () => {
@@ -128,6 +166,24 @@ test('evaluateGoalMetric handles startDate window, ROI sample gate, and organic 
   ];
 
   const txs: BankrollTransaction[] = [
+    {
+      id: 'init',
+      accountId: 'ps',
+      type: 'deposit',
+      amount: 800,
+      date: '2026-11-01T10:00:00.000Z',
+      notes: 'Initial Balance',
+      createdAt: '2026-11-01T10:00:00.000Z',
+    },
+    {
+      id: 'pre-goal-dep',
+      accountId: 'ps',
+      type: 'deposit',
+      amount: 200,
+      date: '2026-11-05T10:00:00.000Z',
+      notes: 'Before goal creation',
+      createdAt: '2026-11-05T10:00:00.000Z',
+    },
     {
       id: 'dep',
       accountId: 'ps',
@@ -210,7 +266,7 @@ test('evaluateGoalMetric handles startDate window, ROI sample gate, and organic 
     {
       type: 'bankroll',
       startDate: '2026-11-01T12:00:00.000Z',
-      createdAt: '2026-11-01T12:00:00.000Z',
+      createdAt: '2026-11-06T12:00:00.000Z',
       deadline: '2026-11-30T12:00:00.000Z',
       excludeDeposits: true,
       baselineValue: 1000,
@@ -225,6 +281,31 @@ test('evaluateGoalMetric handles startDate window, ROI sample gate, and organic 
   const monthRange = getGoalPresetDateRange('this_month', new Date('2026-11-18T12:00:00Z'));
   assert.equal(monthRange.startDateInput, '2026-11-01');
   assert.equal(monthRange.deadlineInput, '2026-11-30');
+});
+
+test('formatChartDayLabel formats DD/MM in Italian and MM/DD in English, and i18n dictionaries stay in 1:1 parity', () => {
+  assert.equal(formatChartDayLabel('2026-11-28', false, 'it'), '28/11');
+  assert.equal(formatChartDayLabel('2026-11-28', true, 'it'), '28/11/26');
+  assert.equal(formatChartDayLabel('2026-11-28', false, 'en'), '11/28');
+  assert.equal(formatChartDayLabel('2026-11-28', true, 'en'), '11/28/26');
+
+  const collectLeafKeys = (obj: Record<string, unknown>, prefix = ''): string[] => {
+    const keys: string[] = [];
+    for (const [k, v] of Object.entries(obj)) {
+      const path = prefix ? `${prefix}.${k}` : k;
+      if (v && typeof v === 'object' && !Array.isArray(v)) {
+        keys.push(...collectLeafKeys(v as Record<string, unknown>, path));
+      } else {
+        keys.push(path);
+      }
+    }
+    return keys.sort();
+  };
+
+  const itDict = JSON.parse(readFileSync(resolve(process.cwd(), 'src/i18n/it.json'), 'utf8')) as Record<string, unknown>;
+  const enDict = JSON.parse(readFileSync(resolve(process.cwd(), 'src/i18n/en.json'), 'utf8')) as Record<string, unknown>;
+
+  assert.deepEqual(collectLeafKeys(itDict), collectLeafKeys(enDict));
 });
 
 test('isAllowedOrigin and sanitizeRedirectPath enforce strict origin & redirect safety', () => {

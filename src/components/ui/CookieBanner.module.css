@@ -17,7 +17,7 @@
 
 @media (max-width: 1024px) {
   .banner.withMobileNav {
-    bottom: var(--mobile-nav-height);
+    bottom: calc(var(--mobile-nav-height) + env(safe-area-inset-bottom, 0px));
   }
 }
 

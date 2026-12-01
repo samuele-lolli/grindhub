@@ -1,11 +1,19 @@
 // ============================================================
-// GrindHub — Lightweight Sliding-Window Rate Limiter (Serverless Safe)
+// GrindHub — Lightweight Sliding-Window Rate Limiter (Per-Isolate Edge Guard)
+//
+// Architectural note:
+// In serverless deployments (e.g. Vercel Functions), this in-memory Map enforces
+// per-isolate burst throttling on Next.js route handlers (`/auth/callback` and
+// `/api/user/delete`). Persistent cross-instance rate limits on user-generated
+// writes are enforced directly inside PostgreSQL triggers (`enforce_social_post_integrity`,
+// `enforce_social_comment_guard`, `enforce_content_report_guard`) and Supabase Auth.
 // ============================================================
 
 interface RateLimitBucket {
   timestamps: number[];
 }
 
+const MAX_BUCKETS = 2048;
 const buckets = new Map<string, RateLimitBucket>();
 
 function pruneOldEntries(now: number, windowMs: number) {
@@ -17,6 +25,11 @@ function pruneOldEntries(now: number, windowMs: number) {
     } else {
       bucket.timestamps = fresh;
     }
+  }
+  while (buckets.size >= MAX_BUCKETS) {
+    const oldestKey = buckets.keys().next().value;
+    if (oldestKey === undefined) break;
+    buckets.delete(oldestKey);
   }
 }
 

@@ -144,6 +144,10 @@ export function SyncBalancesModal({ isOpen, onClose }: SyncBalancesModalProps) {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isSubmitting || !hasChanges) return;
+    if (pendingAdjustments.some((item) => Math.abs(item.newBalance) >= 1e12)) {
+      toast.error(t.syncModal.syncErrorToast);
+      return;
+    }
 
     setIsSubmitting(true);
     const memo = notes.trim() || 'Quick sync';

@@ -228,6 +228,37 @@ export const useSessionStore = create<SessionStore>()((set, get) => ({
 
       await useGoalsStore.getState().evaluateActiveGoals(updatedSessions).catch(console.error);
       void useGoalsStore.getState().checkAchievements(get().getStats(updatedSessions));
+
+      const socialStateOnUpdate = useSocialStore.getState();
+      if (socialStateOnUpdate.feed.some((p) => p.sessionData?.id === id)) {
+        const latestProfile = useProfileStore.getState().profile;
+        const showProfit = latestProfile?.privacy?.showProfit ?? false;
+        const showVolume = latestProfile?.privacy?.showVolume ?? true;
+        const showITM = latestProfile?.privacy?.showITM ?? true;
+        useSocialStore.setState({
+          feed: socialStateOnUpdate.feed.map((p) => {
+            if (p.sessionData?.id !== id) return p;
+            return {
+              ...p,
+              sessionData: {
+                id: savedSession.id,
+                date: savedSession.date,
+                platforms: savedSession.platforms,
+                duration: savedSession.duration,
+                currency: settings.currency,
+                ...(showVolume ? { eventCount: savedSession.eventCount } : {}),
+                ...(showITM ? { cashesCount: savedSession.cashesCount } : {}),
+                ...(showProfit
+                  ? {
+                      totalBuyIns: savedSession.totalBuyIns,
+                      totalCashes: savedSession.totalCashes,
+                    }
+                  : {}),
+              },
+            };
+          }),
+        });
+      }
       emitCrossTabSync(userId, ['sessions', 'bankroll', 'goals', 'social']);
 
       return savedSession;
@@ -259,6 +290,13 @@ export const useSessionStore = create<SessionStore>()((set, get) => ({
         updatedAccounts: result.updatedAccounts,
         replaceExisting: true,
       });
+
+      const socialStateOnDelete = useSocialStore.getState();
+      if (socialStateOnDelete.feed.some((p) => p.sessionData?.id === id)) {
+        useSocialStore.setState({
+          feed: socialStateOnDelete.feed.filter((p) => p.sessionData?.id !== id),
+        });
+      }
 
       await useGoalsStore.getState().evaluateActiveGoals(updatedSessions).catch(console.error);
       void useGoalsStore.getState().checkAchievements(get().getStats(updatedSessions));

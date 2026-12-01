@@ -60,9 +60,12 @@ export default function ProfilePage() {
   const getStats = useSessionStore((s) => s.getStats);
   const following = useSocialStore((s) => s.following);
   const followersCount = useSocialStore((s) => s.followersCount);
+  const blockedUsers = useSocialStore((s) => s.blockedUsers);
   const follow = useSocialStore((s) => s.followUser);
   const unfollow = useSocialStore((s) => s.unfollowUser);
   const achievements = useGoalsStore((s) => s.achievements);
+
+  const blockedIdSet = useMemo(() => new Set(blockedUsers.map((b) => b.id)), [blockedUsers]);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [searchedPlayers, setSearchedPlayers] = useState<PlayerProfile[]>([]);
@@ -122,8 +125,25 @@ export default function ProfilePage() {
       try {
         if (isCurrentlyFollowed) {
           await unfollow(targetId);
+          setFollowSummary((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  followingCount: Math.max(0, prev.followingCount - 1),
+                  following: prev.following.filter((u) => u.id !== targetId),
+                }
+              : prev,
+          );
         } else {
           await follow(targetId);
+          setFollowSummary((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  followingCount: prev.followingCount + 1,
+                }
+              : prev,
+          );
         }
       } catch (err) {
         console.error('Failed to update follow status:', err);
@@ -206,10 +226,28 @@ export default function ProfilePage() {
   // Recent sessions for activity feed
   const recentSessions = useMemo(() => sessions.slice(0, 8), [sessions]);
 
+  // Escape key & scroll lock for Followers / Following modal
+  useEffect(() => {
+    if (!followListModal) return;
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setFollowListModal(null);
+    };
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    window.addEventListener('keydown', handleEsc);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', handleEsc);
+    };
+  }, [followListModal]);
+
   // Filter players by search (reuses storePlayers when query is empty)
   useEffect(() => {
     const trimmed = searchQuery.trim();
     if (!trimmed && storePlayers.length > 0) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      setIsSearching(false);
+      setSearchedPlayers([]);
       return;
     }
 
@@ -217,7 +255,7 @@ export default function ProfilePage() {
     const timer = setTimeout(async () => {
       setIsSearching(true);
       try {
-        const results = await profileService.searchPlayers(trimmed);
+        const results = await profileService.searchPlayers(trimmed, profile?.id);
         if (!stale) {
           setSearchedPlayers(results.filter((p) => p.id !== profile?.id));
         }
@@ -234,11 +272,9 @@ export default function ProfilePage() {
   }, [searchQuery, profile?.id, storePlayers.length]);
 
   const displayedPlayers = useMemo(() => {
-    if (!searchQuery.trim() && storePlayers.length > 0) {
-      return storePlayers.filter((p) => p.id !== profile?.id);
-    }
-    return searchedPlayers;
-  }, [searchQuery, storePlayers, profile?.id, searchedPlayers]);
+    const source = !searchQuery.trim() && storePlayers.length > 0 ? storePlayers : searchedPlayers;
+    return source.filter((p) => p.id !== profile?.id && !blockedIdSet.has(p.id));
+  }, [searchQuery, storePlayers, profile?.id, searchedPlayers, blockedIdSet]);
 
   if (!profile) {
     return (
@@ -568,15 +604,7 @@ export default function ProfilePage() {
               placeholder={t.profile.searchPlayersPlaceholder}
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              style={{
-                width: '100%',
-                padding: '10px 14px',
-                borderRadius: 'var(--radius-md)',
-                background: 'var(--bg-glass)',
-                border: '1px solid var(--border-primary)',
-                color: 'var(--text-primary)',
-                fontSize: '13px',
-              }}
+              className={styles.discoverSearchInput}
             />
           </div>
 
@@ -716,7 +744,7 @@ export default function ProfilePage() {
             style={{
               width: '100%',
               maxWidth: '420px',
-              maxHeight: '85svh',
+              maxHeight: '85dvh',
               overflowY: 'auto',
               background: 'var(--bg-secondary)',
               border: '1px solid var(--border-primary)',

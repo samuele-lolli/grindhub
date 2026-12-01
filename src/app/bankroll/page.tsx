@@ -236,17 +236,18 @@ export default function BankrollPage() {
         setShowTransferModal(false);
       }
     };
+    const prevOverflow = document.body.style.overflow;
     window.addEventListener('keydown', handleEsc);
     document.body.style.overflow = 'hidden';
     return () => {
       window.removeEventListener('keydown', handleEsc);
-      document.body.style.overflow = '';
+      document.body.style.overflow = prevOverflow;
     };
   }, [showTxModal, showAccModal, showTransferModal, isSubmitting]);
 
   // Historical Playable Bankroll Curve
   const chartData = useMemo(() => {
-    const curve = buildPlayableBankrollCurve(accounts, transactions, chartPeriod);
+    const curve = buildPlayableBankrollCurve(accounts, transactions, chartPeriod, locale);
 
     return {
       labels: curve.labels,
@@ -272,7 +273,7 @@ export default function BankrollPage() {
         },
       ],
     };
-  }, [transactions, accounts, chartPeriod]);
+  }, [transactions, accounts, chartPeriod, locale]);
 
   const positiveAccounts = useMemo(
     () => accounts.filter((a) => a.balance > 0),
@@ -358,17 +359,26 @@ export default function BankrollPage() {
 
   const handleAddTx = async (e: React.FormEvent) => {
     e.preventDefault();
-    const amt = parseFloat(txForm.amount);
+    if (isSubmitting) return;
+    const amt = Number(txForm.amount);
     const roundedCents = Number.isFinite(amt) ? Math.round(amt * 100) : 0;
+    const today = getTodayDateInput();
     if (
-      isSubmitting ||
       !txForm.accountId ||
       !Number.isFinite(amt) ||
       roundedCents <= 0 ||
+      amt >= 1e12 ||
+      (txForm.date && txForm.date > today) ||
       isWithdrawalOverBalance
     ) {
+      toast.error(isWithdrawalOverBalance ? t.bankroll.insufficientBalance : t.bankroll.txErrorToast);
       return;
     }
+    const rawNotes = txForm.notes.trim();
+    const safeNotes =
+      txForm.type === 'deposit' && rawNotes.toLowerCase() === 'initial balance'
+        ? `${rawNotes} (Manual)`
+        : rawNotes;
     setIsSubmitting(true);
     try {
       await addTransaction({
@@ -376,7 +386,7 @@ export default function BankrollPage() {
         amount: roundedCents / 100,
         accountId: txForm.accountId,
         date: resolveTxIsoDate(txForm.date),
-        notes: txForm.notes.trim(),
+        notes: safeNotes,
       });
       toast.success(
         txForm.type === 'deposit' ? t.bankroll.depositSavedToast : t.bankroll.withdrawalSavedToast,
@@ -398,14 +408,16 @@ export default function BankrollPage() {
 
   const handleAddAcc = async (e: React.FormEvent) => {
     e.preventDefault();
-    const initialBal = parseFloat(accForm.balance);
+    if (isSubmitting) return;
+    const initialBal = Number(accForm.balance);
     if (
-      isSubmitting ||
-      accForm.balance === '' ||
+      accForm.balance.trim() === '' ||
       !Number.isFinite(initialBal) ||
       initialBal < 0 ||
+      initialBal >= 1e12 ||
       !accForm.name.trim()
     ) {
+      toast.error(t.bankroll.txErrorToast);
       return;
     }
     setIsSubmitting(true);
@@ -435,17 +447,21 @@ export default function BankrollPage() {
 
   const handleTransfer = async (e: React.FormEvent) => {
     e.preventDefault();
-    const amt = parseFloat(transferForm.amount);
+    if (isSubmitting) return;
+    const amt = Number(transferForm.amount);
     const roundedCents = Number.isFinite(amt) ? Math.round(amt * 100) : 0;
+    const today = getTodayDateInput();
     if (
-      isSubmitting ||
       !Number.isFinite(amt) ||
       roundedCents <= 0 ||
+      amt >= 1e12 ||
       !transferForm.fromId ||
       !transferForm.toId ||
       transferForm.fromId === transferForm.toId ||
+      (transferForm.date && transferForm.date > today) ||
       isTransferOverBalance
     ) {
+      toast.error(isTransferOverBalance ? t.bankroll.insufficientBalance : t.bankroll.txErrorToast);
       return;
     }
 
@@ -498,18 +514,22 @@ export default function BankrollPage() {
   };
 
   const [visibleTxCount, setVisibleTxCount] = useState(12);
+  const allSortedTransactions = useMemo(
+    () =>
+      [...transactions].sort((a, b) => {
+        const d = new Date(b.date).getTime() - new Date(a.date).getTime();
+        return d !== 0
+          ? d
+          : new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime();
+      }),
+    [transactions],
+  );
+
   const sortedTx = useMemo(() => {
     const accountNameById = new Map(accounts.map((a) => [a.id, a.name]));
     const q = ledgerSearch.trim().toLowerCase();
 
-    const allSorted = [...transactions].sort((a, b) => {
-      const d = new Date(b.date).getTime() - new Date(a.date).getTime();
-      return d !== 0
-        ? d
-        : new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime();
-    });
-
-    return allSorted.filter((tx) => {
+    return allSortedTransactions.filter((tx) => {
       if (accountFilter !== 'all' && tx.accountId !== accountFilter) return false;
       const isTransfer = tx.type === 'transfer' || Boolean(tx.transferGroupId);
       const isAdjustment = tx.type === 'adjustment';
@@ -526,7 +546,6 @@ export default function BankrollPage() {
         const accName = (accountNameById.get(tx.accountId) || t.bankroll.accountFallback).toLowerCase();
         const notes = (tx.notes || '').toLowerCase();
         const rawDate = isoToDateInput(tx.date).toLowerCase();
-        const formattedDate = formatDate(tx.date, locale).toLowerCase();
         const isInitialDeposit = tx.type === 'deposit' && tx.notes === 'Initial Balance';
         let txLabel = t.bankroll.sessionResultLabel;
         if (isInitialDeposit) txLabel = t.bankroll.initialBalanceLabel;
@@ -539,9 +558,9 @@ export default function BankrollPage() {
           !accName.includes(q) &&
           !notes.includes(q) &&
           !rawDate.includes(q) &&
-          !formattedDate.includes(q) &&
           !tx.type.toLowerCase().includes(q) &&
-          !txLabel.toLowerCase().includes(q)
+          !txLabel.toLowerCase().includes(q) &&
+          !formatDate(tx.date, locale).toLowerCase().includes(q)
         ) {
           return false;
         }
@@ -549,7 +568,7 @@ export default function BankrollPage() {
 
       return true;
     });
-  }, [transactions, accounts, txFilter, accountFilter, ledgerSearch, locale, t.bankroll]);
+  }, [allSortedTransactions, accounts, txFilter, accountFilter, ledgerSearch, locale, t.bankroll]);
 
   const visibleTx = useMemo(() => sortedTx.slice(0, visibleTxCount), [sortedTx, visibleTxCount]);
 
@@ -980,7 +999,10 @@ export default function BankrollPage() {
                   {accounts.length > 1 && (
                     <select
                       value={accountFilter}
-                      onChange={(e) => setAccountFilter(e.target.value)}
+                      onChange={(e) => {
+                        setAccountFilter(e.target.value);
+                        setVisibleTxCount(12);
+                      }}
                       className={styles.ledgerSelect}
                       style={{
                         padding: '6px 10px',
@@ -1012,7 +1034,10 @@ export default function BankrollPage() {
                     <button
                       key={f.id}
                       type="button"
-                      onClick={() => setTxFilter(f.id)}
+                      onClick={() => {
+                        setTxFilter(f.id);
+                        setVisibleTxCount(12);
+                      }}
                       style={{
                         padding: '6px 10px',
                         minHeight: '36px',

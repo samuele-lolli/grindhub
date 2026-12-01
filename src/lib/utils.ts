@@ -465,13 +465,19 @@ export function filterSessionsByTime(sessions: Session[], filter: TimeFilter): S
 }
 
 /**
- * Formats a `'yyyy-MM-dd'` calendar date for chart axes, including a 2-digit year
- * whenever the chart spans multiple calendar years.
+ * Formats a `'yyyy-MM-dd'` calendar date for chart axes (`DD/MM` for Italian, `MM/DD` for English),
+ * including a 2-digit year whenever the chart spans multiple calendar years.
  */
-export function formatChartDayLabel(dateStr: string, includeYear: boolean): string {
+export function formatChartDayLabel(
+  dateStr: string,
+  includeYear: boolean,
+  locale: Locale = 'en',
+): string {
   const parts = dateStr.split('-');
   if (parts.length !== 3) return dateStr;
-  return includeYear ? `${parts[1]}/${parts[2]}/${parts[0].slice(2)}` : `${parts[1]}/${parts[2]}`;
+  const first = locale === 'it' ? parts[2] : parts[1];
+  const second = locale === 'it' ? parts[1] : parts[2];
+  return includeYear ? `${first}/${second}/${parts[0].slice(2)}` : `${first}/${second}`;
 }
 
 function addUtcDays(yyyyMmDd: string, deltaDays: number): string {
@@ -492,6 +498,7 @@ export function buildPlayableBankrollCurve(
   accounts: BankrollAccount[],
   transactions: BankrollTransaction[],
   filter: TimeFilter = 'all',
+  locale: Locale = 'en',
 ): { labels: string[]; values: number[] } {
   const playableAccounts = accounts.filter((a) => a.category === 'poker_room');
   const totalBankrollCents = playableAccounts.reduce(
@@ -671,7 +678,7 @@ export function buildPlayableBankrollCurve(
   const includeYear = chronologicalDays.length > 365 || firstYear !== lastYear;
 
   return {
-    labels: chronologicalDays.map((d) => formatChartDayLabel(d, includeYear)),
+    labels: chronologicalDays.map((d) => formatChartDayLabel(d, includeYear, locale)),
     values: chronologicalDays.map((d) => byDay.get(d) ?? todayBankrollCents / 100),
   };
 }

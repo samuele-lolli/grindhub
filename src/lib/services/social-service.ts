@@ -134,6 +134,7 @@ export interface UserSocialExport {
   comments: Record<string, unknown>[];
   kudos: Record<string, unknown>[];
   following: Record<string, unknown>[];
+  blockedUsers: Record<string, unknown>[];
 }
 
 export type CreatePostInput = Omit<
@@ -486,14 +487,35 @@ export const socialService = {
       return rows;
     };
 
-    const [posts, comments, kudos, following] = await Promise.all([
+    const fetchAllBlocks = async (): Promise<Record<string, unknown>[]> => {
+      const rows: Record<string, unknown>[] = [];
+      let from = 0;
+      while (true) {
+        const { data, error } = await supabase
+          .from('user_blocks')
+          .select('blocked_id, created_at')
+          .eq('blocker_id', userId)
+          .order('created_at', { ascending: false })
+          .order('blocked_id', { ascending: false })
+          .range(from, from + PAGE_SIZE - 1);
+        if (error) throw error;
+        if (!data || data.length === 0) break;
+        rows.push(...(data as Record<string, unknown>[]));
+        if (data.length < PAGE_SIZE) break;
+        from += PAGE_SIZE;
+      }
+      return rows;
+    };
+
+    const [posts, comments, kudos, following, blockedUsers] = await Promise.all([
       fetchAllPosts(),
       fetchAllComments(),
       fetchAllKudos(),
       fetchAllFollows(),
+      fetchAllBlocks(),
     ]);
 
-    return { posts, comments, kudos, following };
+    return { posts, comments, kudos, following, blockedUsers };
   },
 
   /**
@@ -527,9 +549,24 @@ export const socialService = {
   },
 
   /**
-   * Fetches all users currently blocked by `blockerId`, resolving safe display metadata.
+   * Fetches all users currently blocked by `blockerId`, resolving safe display metadata
+   * via `get_blocked_users` RPC (with table fallback if migration is pending).
    */
   async fetchBlockedUsers(blockerId: string): Promise<BlockedUserEntry[]> {
+    const rpcRes = await supabase.rpc('get_blocked_users');
+    if (!rpcRes.error && Array.isArray(rpcRes.data)) {
+      return (rpcRes.data as Record<string, unknown>[]).map((row) => ({
+        id: String(row.id),
+        username: String(row.username ?? 'player'),
+        displayName: String(row.displayName ?? row.display_name ?? 'Blocked Player'),
+        avatar: String(row.avatar ?? ''),
+        blockedAt: String(row.blockedAt ?? row.blocked_at ?? ''),
+      }));
+    }
+    if (rpcRes.error && rpcRes.error.code !== 'PGRST202') {
+      throw rpcRes.error;
+    }
+
     const { data, error } = await supabase
       .from('user_blocks')
       .select('blocked_id, created_at')
@@ -563,10 +600,16 @@ export const socialService = {
   },
 
   /**
-   * Blocks `blockedId` for `blockerId` and removes any active follow relationship between them.
+   * Atomically blocks `blockedId` for `blockerId` and removes both follow directions via `block_user` RPC.
    */
   async blockUser(blockerId: string, blockedId: string): Promise<void> {
     if (!blockerId || !blockedId || blockerId === blockedId) return;
+
+    const rpcRes = await supabase.rpc('block_user', { p_blocked_id: blockedId });
+    if (!rpcRes.error) return;
+    if (rpcRes.error.code !== 'PGRST202') {
+      throw rpcRes.error;
+    }
 
     const { error } = await supabase
       .from('user_blocks')

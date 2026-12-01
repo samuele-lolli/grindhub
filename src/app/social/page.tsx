@@ -161,7 +161,12 @@ export default function SocialPage() {
 
   useEffect(() => {
     const trimmed = discoverSearch.trim();
-    if (!trimmed) return;
+    if (!trimmed) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      setIsSearchingPlayers(false);
+      setSearchedPlayers([]);
+      return;
+    }
     let stale = false;
     const timer = setTimeout(async () => {
       setIsSearchingPlayers(true);
@@ -302,7 +307,7 @@ export default function SocialPage() {
       .slice(0, discoverSearch.trim() ? 10 : 5);
   }, [discoverSearch, searchedPlayers, players, following, profile?.id, blockedIdSet]);
 
-  // Modal Escape key & scroll lock
+  // Modal Escape key & scroll lock (Session Picker)
   useEffect(() => {
     if (!showSessionPicker) return;
     const handleEsc = (e: KeyboardEvent) => {
@@ -316,6 +321,23 @@ export default function SocialPage() {
       window.removeEventListener('keydown', handleEsc);
     };
   }, [showSessionPicker]);
+
+  // Modal Escape key & scroll lock (DSA Report Modal)
+  useEffect(() => {
+    if (!reportTarget) return;
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !isSubmittingReport) {
+        setReportTarget(null);
+      }
+    };
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    window.addEventListener('keydown', handleEsc);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', handleEsc);
+    };
+  }, [reportTarget, isSubmittingReport]);
 
   const handleOpenSessionPicker = () => {
     if (isDemoActive) {
@@ -964,7 +986,15 @@ export default function SocialPage() {
                             type="button"
                             className={styles.actionBtn}
                             onClick={async () => {
-                              if (!window.confirm(t.social.confirmBlockUser)) return;
+                              if (
+                                !window.confirm(
+                                  formatMessage('social.confirmBlockUser', {
+                                    username: author.username,
+                                  }),
+                                )
+                              ) {
+                                return;
+                              }
                               try {
                                 await blockUser(post.authorId);
                                 toast.success(t.social.blockedToast);
@@ -1592,6 +1622,8 @@ export default function SocialPage() {
             style={{
               width: '100%',
               maxWidth: '420px',
+              maxHeight: '90dvh',
+              overflowY: 'auto',
               background: 'var(--bg-secondary)',
               border: '1px solid var(--border-primary)',
               borderRadius: 'var(--radius-lg)',
